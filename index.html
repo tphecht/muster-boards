@@ -193,6 +193,8 @@ textarea.fld{resize:none;display:block}
 .dlg h2{margin:0;font:700 24px/1.1 var(--font-display);letter-spacing:.05em;text-transform:uppercase}
 .dlg p{margin:0;font-size:14px}
 .dlg .dlg-note{color:var(--ink-2);font-size:13px}
+.dlg input[type=password]{font:inherit;font-size:14px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:9px 10px;width:100%}
+.dlg input[type=password]:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .dlg-btns{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:4px}
 
 /* Backup reminder */
@@ -225,6 +227,9 @@ textarea.fld{resize:none;display:block}
     <div class="sidebtns">
       <button class="btn" id="backupBtn" type="button" title="Save every board, image and color to a file">Back up</button>
       <label class="btn filebtn" for="restoreIn" title="Load boards from a backup file">Restore<input id="restoreIn" type="file" accept=".json,application/json"></label>
+    </div>
+    <div class="sidebtns">
+      <button class="btn" id="cloudBtn" type="button" title="Keep a copy of your boards in the cloud, protected by your key">Cloud backup</button>
     </div>
     <p class="foot">Boards save automatically in this browser. <span id="backupAge"></span></p>
   </aside>
@@ -786,7 +791,7 @@ async function doBackup(){
   btn.disabled = false;
 }
 function closeDialog(){ const w = $('.dlg-wrap'); if (w) w.remove(); }
-function askRestore(data){
+function askRestore(data, after){
   closeDialog();
   const nb = data.boards.length, nc = data.cards.length;
   const when = typeof data.exported === 'string' ? ', saved ' + data.exported.slice(0, 10) : '';
@@ -797,8 +802,8 @@ function askRestore(data){
       h('p', { text: nb + (nb === 1 ? ' board' : ' boards') + ' and ' + nc + (nc === 1 ? ' card' : ' cards') + when + '.' }),
       h('p', { class: 'dlg-note', text: 'Replace all deletes the boards that are here now. Add to existing keeps them and brings the backup in alongside. Boards that are already here from this backup are updated, not duplicated.' }),
       h('div', { class: 'dlg-btns' }, first,
-        h('button', { class: 'btn', type: 'button', text: 'Add to existing', onclick: () => { closeDialog(); applyRestore(data, false); } }),
-        h('button', { class: 'btn danger', type: 'button', text: 'Replace all', onclick: () => { closeDialog(); applyRestore(data, true); } }))));
+        h('button', { class: 'btn', type: 'button', text: 'Add to existing', onclick: () => { closeDialog(); applyRestore(data, false).then(ok => ok && after && after()); } }),
+        h('button', { class: 'btn danger', type: 'button', text: 'Replace all', onclick: () => { closeDialog(); applyRestore(data, true).then(ok => ok && after && after()); } }))));
   document.body.append(wrap); first.focus();
 }
 async function applyRestore(data, replace){
@@ -836,7 +841,8 @@ async function applyRestore(data, replace){
     else if (replace || !S.boards.some(b => b.id === S.cur)) S.cur = sortedBoards()[0].id;
     openBoard(S.cur);
     toast('Restored ' + ids.size + (ids.size === 1 ? ' board' : ' boards') + ' and ' + n + (n === 1 ? ' card.' : ' cards.'));
-  }catch(e){ toast('The backup could not be restored.'); }
+    return true;
+  }catch(e){ toast('The backup could not be restored.'); return false; }
 }
 async function onRestoreFile(e){
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
@@ -847,6 +853,150 @@ async function onRestoreFile(e){
   askRestore(data);
 }
 
+/* ---------- cloud backup (your Cloudflare Worker, protected by a secret key) ---------- */
+const CLOUD = 'https://tylerhecht.com/api/sync', MAX_CLOUD_IMG = 10 * 1024 * 1024, AUTO_MS = 45000;
+let cloudBusy = false, cloudAgain = false, cloudT = null, cloudMsg = '';
+const hashCache = new WeakMap();
+async function sha256Blob(b){
+  if (hashCache.has(b)) return hashCache.get(b);
+  const buf = await crypto.subtle.digest('SHA-256', await b.arrayBuffer());
+  const hex = Array.from(new Uint8Array(buf), x => x.toString(16).padStart(2, '0')).join('');
+  hashCache.set(b, hex); return hex;
+}
+async function cloudCall(path, opt){
+  opt = opt || {};
+  const r = await fetch(CLOUD + path, Object.assign({}, opt, { headers: Object.assign({ authorization: 'Bearer ' + S.meta.syncToken }, opt.headers || {}) }));
+  if (r.status === 401) throw Object.assign(new Error('auth'), { code: 'auth' });
+  return r;
+}
+async function cloudDisconnect(){
+  clearTimeout(cloudT); cloudT = null; cloudMsg = '';
+  await Promise.all([setMeta('syncToken', ''), setMeta('cloudBase', null), setMeta('lastCloud', 0)]);
+  checkReminder();
+}
+function scheduleCloud(){
+  if (!S.meta.syncToken || !S.meta.cloudBase) return;
+  clearTimeout(cloudT);
+  cloudT = setTimeout(() => { cloudT = null; cloudBackup({ quiet: true }); }, AUTO_MS);
+}
+async function cloudBackup(opts){
+  opts = opts || {};
+  if (!S.meta.syncToken) return;
+  if (cloudBusy){ cloudAgain = true; return; }
+  cloudBusy = true; cloudMsg = 'Backing up to the cloud...'; checkReminder();
+  try{
+    flushAll();
+    const cards = [], blobs = new Map(); let skipped = 0;
+    for (const c of S.cards){
+      const o = Object.assign({}, c); delete o.blob;
+      if (c.blob instanceof Blob){
+        if (c.blob.size > MAX_CLOUD_IMG) skipped++;
+        else { const hh = await sha256Blob(c.blob); o.img = { h: hh, type: c.blob.type || 'image/png' }; blobs.set(hh, c.blob); }
+      }
+      cards.push(o);
+    }
+    let missing = [];
+    if (blobs.size){
+      const r = await cloudCall('/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hashes: Array.from(blobs.keys()) }) });
+      if (!r.ok) throw new Error('check ' + r.status);
+      missing = (await r.json()).missing || [];
+    }
+    for (const hh of missing){
+      const b = blobs.get(hh);
+      const r = await cloudCall('/image/' + hh, { method: 'PUT', headers: { 'content-type': b.type || 'image/png' }, body: b });
+      if (!r.ok) throw new Error('image ' + r.status);
+    }
+    const manifest = { app: BACKUP_APP, version: 2, boards: S.boards, cards, base: S.meta.cloudBase || null, force: !!opts.force };
+    const r = await cloudCall('/state', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(manifest) });
+    if (r.status === 409){ cloudMsg = 'The cloud has a different version. Open Cloud backup to choose.'; cloudBusy = false; checkReminder(); cloudConflict((await r.json()).cloud); return; }
+    if (!r.ok) throw new Error('state ' + r.status);
+    const d = await r.json();
+    await setMeta('cloudBase', d.updatedAt); await setMeta('lastCloud', Date.now());
+    cloudMsg = '';
+    if (!opts.quiet) toast('Backed up to the cloud: ' + S.boards.length + ' boards, ' + S.cards.length + ' cards.' + (skipped ? ' ' + skipped + ' image' + (skipped === 1 ? '' : 's') + ' over 10 MB left out.' : ''));
+  }catch(e){
+    if (e && e.code === 'auth'){ await cloudDisconnect(); toast('The cloud key was not accepted. Connect again with the right key.'); }
+    else { cloudMsg = 'Cloud backup failed. It will try again after your next change.'; if (!opts.quiet) toast('The cloud backup did not go through. Check your connection and try again.'); }
+  }
+  cloudBusy = false; checkReminder();
+  if (cloudAgain){ cloudAgain = false; scheduleCloud(); }
+}
+async function cloudRestore(){
+  if (!S.meta.syncToken) return;
+  try{
+    toast('Getting your boards from the cloud...');
+    const r = await cloudCall('/state');
+    if (!r.ok) throw new Error('state ' + r.status);
+    const st = (await r.json()).state;
+    if (!st){ toast('There is no cloud backup yet.'); return; }
+    const data = { app: BACKUP_APP, version: 1, exported: st.updatedAt, boards: (st.boards || []).filter(b => b && b.id != null), cards: [] };
+    let lost = 0;
+    for (const raw of st.cards || []){
+      if (!raw || raw.id == null || raw.boardId == null) continue;
+      const c = Object.assign({}, raw); const ref = c.img; delete c.img;
+      if (ref && ref.h){
+        try{
+          const ir = await cloudCall('/image/' + ref.h);
+          if (ir.ok) c.blob = new Blob([await ir.arrayBuffer()], { type: ref.type || 'image/png' }); else lost++;
+        }catch(e){ if (e && e.code === 'auth') throw e; lost++; }
+      }
+      data.cards.push(c);
+    }
+    if (lost) toast(lost + ' image' + (lost === 1 ? ' was' : 's were') + ' missing in the cloud and will be blank.');
+    askRestore(data, async () => { await setMeta('cloudBase', st.updatedAt); await setMeta('lastCloud', Date.now()); cloudMsg = ''; checkReminder(); });
+  }catch(e){
+    if (e && e.code === 'auth'){ await cloudDisconnect(); toast('The cloud key was not accepted. Connect again with the right key.'); }
+    else toast('Could not reach the cloud. Check your connection and try again.');
+  }
+}
+function cloudConflict(info){
+  closeDialog();
+  const when = info && info.updatedAt ? info.updatedAt.slice(0, 16).replace('T', ' ') + ' UTC' : 'an earlier time';
+  const first = h('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: closeDialog });
+  const wrap = h('div', { class: 'dlg-wrap', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'dlgT' },
+    h('div', { class: 'dlg' },
+      h('h2', { id: 'dlgT', text: 'Cloud copy found' }),
+      h('p', { text: 'The cloud already has a backup from ' + when + (info ? ' with ' + info.boards + (info.boards === 1 ? ' board' : ' boards') + ' and ' + info.cards + (info.cards === 1 ? ' card' : ' cards') : '') + '. It is different from what this device last saw.' }),
+      h('p', { class: 'dlg-note', text: 'Restore brings the cloud copy here. Overwrite replaces the cloud copy with this device (the old cloud version is kept as a snapshot).' }),
+      h('div', { class: 'dlg-btns' }, first,
+        h('button', { class: 'btn danger', type: 'button', text: 'Overwrite cloud', onclick: () => { closeDialog(); cloudBackup({ force: true }); } }),
+        h('button', { class: 'btn primary', type: 'button', text: 'Restore cloud copy', onclick: () => { closeDialog(); cloudRestore(); } }))));
+  document.body.append(wrap); first.focus();
+}
+function openCloud(){
+  closeDialog();
+  const m = S.meta;
+  const cancel = h('button', { class: 'btn', type: 'button', text: m.syncToken ? 'Close' : 'Cancel', onclick: closeDialog });
+  let body, btns;
+  if (!m.syncToken){
+    const key = h('input', { id: 'cloudKey', type: 'password', autocomplete: 'off', placeholder: 'Your cloud key', 'aria-label': 'Cloud key' });
+    const go = () => {
+      const v = key.value.trim();
+      if (v.length < 24){ toast('That key looks too short.'); return; }
+      closeDialog();
+      setMeta('syncToken', v).then(() => cloudBackup({}));
+    };
+    key.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+    body = [h('p', { text: 'Keep a copy of your boards in your own Cloudflare account, so you can open them on any device. Only someone with your key can save to it.' }), key,
+      h('p', { class: 'dlg-note', text: 'The key is stored in this browser only. It is not part of file backups.' })];
+    btns = [cancel, h('button', { class: 'btn primary', type: 'button', text: 'Connect', onclick: go })];
+  } else {
+    body = [h('p', { text: cloudMsg || (m.lastCloud ? 'Last cloud backup: ' + ago(m.lastCloud) + '.' : 'Connected. No backup finished yet.') }),
+      h('p', { class: 'dlg-note', text: 'Changes back up on their own about a minute after you stop editing. Restore replaces or adds to what is on this device.' })];
+    btns = [cancel,
+      h('button', { class: 'btn danger', type: 'button', text: 'Disconnect', onclick: () => { closeDialog(); cloudDisconnect().then(() => toast('Disconnected from the cloud on this device.')); } }),
+      h('button', { class: 'btn', type: 'button', text: 'Restore from cloud', onclick: () => { closeDialog(); cloudRestore(); } }),
+      h('button', { class: 'btn primary', type: 'button', text: 'Back up now', onclick: () => { closeDialog(); cloudBackup({}); } })];
+  }
+  const wrap = h('div', { class: 'dlg-wrap', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'dlgT' },
+    h('div', { class: 'dlg' }, h('h2', { id: 'dlgT', text: 'Cloud backup' }), ...body, h('div', { class: 'dlg-btns' }, ...btns)));
+  document.body.append(wrap);
+  const f = $('#cloudKey') || cancel; f.focus();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && cloudT){ clearTimeout(cloudT); cloudT = null; cloudBackup({ quiet: true }); }
+});
+
 /* ---------- backup reminder and persistent storage ---------- */
 const REMIND_DAYS = 7, SNOOZE_DAYS = 3, DAY = 864e5;
 S.meta = {};
@@ -854,6 +1004,7 @@ let editT = null;
 function setMeta(k, v){ S.meta[k] = v; return DB.put('meta', { k, v }); }
 function noteEdit(){
   S.meta.lastEdit = Date.now();
+  scheduleCloud();
   if (editT) return;
   editT = setTimeout(() => { editT = null; DB.put('meta', { k: 'lastEdit', v: S.meta.lastEdit }); }, 3000);
 }
@@ -866,6 +1017,11 @@ function ago(ms){
 }
 function checkReminder(){
   const m = S.meta, now = Date.now();
+  if (m.syncToken){
+    $('#nudge').hidden = true;
+    $('#backupAge').textContent = cloudMsg || (m.lastCloud ? 'Cloud backup: ' + ago(m.lastCloud) + '.' : 'Cloud backup connected.');
+    return;
+  }
   $('#backupAge').textContent = m.lastBackup ? 'Last backup: ' + ago(m.lastBackup) + '.' : 'No backup yet. Back up to keep a copy or move to another device.';
   const base = m.lastBackup || m.firstSeen || now;
   const changed = (m.lastEdit || 0) > (m.lastBackup || 0);
@@ -924,6 +1080,7 @@ async function seed(){
 function wire(){
   $('#newBoard').addEventListener('click', () => { const b = makeBoard('Untitled board'); openBoard(b.id); const t = $('#title'); t.focus(); t.select(); });
   $('#backupBtn').addEventListener('click', doBackup);
+  $('#cloudBtn').addEventListener('click', openCloud);
   $('#nudgeBackup').addEventListener('click', doBackup);
   $('#nudgeLater').addEventListener('click', () => { setMeta('snooze', Date.now() + SNOOZE_DAYS * DAY); checkReminder(); });
   $('#restoreIn').addEventListener('change', onRestoreFile);
