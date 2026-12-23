@@ -195,6 +195,13 @@ textarea.fld{resize:none;display:block}
 .dlg .dlg-note{color:var(--ink-2);font-size:13px}
 .dlg-btns{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:4px}
 
+/* Backup reminder */
+.nudge{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;background:var(--n-yellow);color:var(--n-ink);border-bottom:1px solid var(--card-line);font-size:14px;
+  padding-block:8px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.nudge span{flex:1 1 220px;min-width:0}
+.nudge .btn{background:transparent;color:inherit;border-color:currentColor}
+.nudge .btn.primary{background:var(--n-ink);color:var(--n-yellow);border-color:transparent}
+
 @media (max-width:760px){
   .app{grid-template-columns:minmax(0,1fr)}
   .side{position:fixed;z-index:40;top:0;bottom:0;left:0;width:min(300px,86vw);transform:translateX(-105%);transition:transform .18s ease;
@@ -219,11 +226,12 @@ textarea.fld{resize:none;display:block}
       <button class="btn" id="backupBtn" type="button" title="Save every board, image and color to a file">Back up</button>
       <label class="btn filebtn" for="restoreIn" title="Load boards from a backup file">Restore<input id="restoreIn" type="file" accept=".json,application/json"></label>
     </div>
-    <p class="foot">Boards save automatically in this browser. Back up to keep a copy or move to another device.</p>
+    <p class="foot">Boards save automatically in this browser. <span id="backupAge"></span></p>
   </aside>
 
   <main class="main">
     <div class="warn" id="warn" role="alert" hidden>Saving is not working in this view, so your boards will be lost when you close the page.</div>
+    <div class="nudge" id="nudge" hidden><span id="nudgeText"></span><button class="btn primary" id="nudgeBackup" type="button">Back up now</button><button class="btn" id="nudgeLater" type="button">Remind me later</button></div>
     <header class="top">
       <button class="btn menu-btn" id="menuBtn" type="button">Boards</button>
       <input class="title" id="title" type="text" maxlength="80" aria-label="Board name" placeholder="Board name">
@@ -310,8 +318,8 @@ const DB = {
     });
   },
   all(s){ return DB.tx(s, 'readonly', st => st.getAll()); },
-  put(s, v){ return DB.db ? DB.tx(s, 'readwrite', st => st.put(v)).catch(() => warn(true)) : Promise.resolve(); },
-  del(s, id){ return DB.db ? DB.tx(s, 'readwrite', st => st.delete(id)).catch(() => {}) : Promise.resolve(); }
+  put(s, v){ if (s !== 'meta') noteEdit(); return DB.db ? DB.tx(s, 'readwrite', st => st.put(v)).catch(() => warn(true)) : Promise.resolve(); },
+  del(s, id){ noteEdit(); return DB.db ? DB.tx(s, 'readwrite', st => st.delete(id)).catch(() => {}) : Promise.resolve(); }
 };
 function saveCard(c, delay){
   pending.set(c.id, c);
@@ -323,11 +331,11 @@ function flushOne(id){
   pending.delete(id); clearTimeout(timers.get(id)); timers.delete(id);
   DB.put('cards', c);
 }
-function flushAll(){ [...pending.keys()].forEach(flushOne); if (boardTimer){ clearTimeout(boardTimer); boardTimer = null; const b = curBoard(); if (b) DB.put('boards', b); } }
+function flushAll(){ [...pending.keys()].forEach(flushOne); if (boardTimer){ clearTimeout(boardTimer); boardTimer = null; const b = curBoard(); if (b) DB.put('boards', b); } if (editT){ clearTimeout(editT); editT = null; DB.put('meta', { k: 'lastEdit', v: S.meta.lastEdit }); } }
 let boardTimer = null;
 function saveBoard(b){ clearTimeout(boardTimer); boardTimer = setTimeout(() => { boardTimer = null; DB.put('boards', b); }, 350); }
 addEventListener('pagehide', flushAll);
-document.addEventListener('visibilitychange', () => { if (document.hidden) flushAll(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushAll(); else checkReminder(); });
 
 /* ---------- small helpers ---------- */
 function toast(msg, label, fn){
@@ -770,6 +778,7 @@ async function doBackup(){
     const data = await buildBackup(), d = new Date(), p = n => String(n).padStart(2, '0');
     const name = 'muster-boards-backup-' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '.json';
     const r = await saveFile(name, JSON.stringify(data));
+    if (r === 'saved'){ await setMeta('lastBackup', Date.now()); checkReminder(); askPersist(); }
     toast(r === 'saved' ? 'Backup saved: ' + data.boards.length + ' boards, ' + data.cards.length + ' cards.'
       : r === 'declined' ? 'Backup cancelled.'
       : 'Saving files is not available in this view. Open the page in a regular browser tab.');
@@ -838,6 +847,45 @@ async function onRestoreFile(e){
   askRestore(data);
 }
 
+/* ---------- backup reminder and persistent storage ---------- */
+const REMIND_DAYS = 7, SNOOZE_DAYS = 3, DAY = 864e5;
+S.meta = {};
+let editT = null;
+function setMeta(k, v){ S.meta[k] = v; return DB.put('meta', { k, v }); }
+function noteEdit(){
+  S.meta.lastEdit = Date.now();
+  if (editT) return;
+  editT = setTimeout(() => { editT = null; DB.put('meta', { k: 'lastEdit', v: S.meta.lastEdit }); }, 3000);
+}
+function ago(ms){
+  const d = Math.floor((Date.now() - ms) / DAY);
+  if (d < 1) return 'today';
+  if (d === 1) return 'yesterday';
+  if (d < 60) return d + ' days ago';
+  return Math.floor(d / 30) + ' months ago';
+}
+function checkReminder(){
+  const m = S.meta, now = Date.now();
+  $('#backupAge').textContent = m.lastBackup ? 'Last backup: ' + ago(m.lastBackup) + '.' : 'No backup yet. Back up to keep a copy or move to another device.';
+  const base = m.lastBackup || m.firstSeen || now;
+  const changed = (m.lastEdit || 0) > (m.lastBackup || 0);
+  const show = changed && now - base > REMIND_DAYS * DAY && now > (m.snooze || 0);
+  $('#nudge').hidden = !show;
+  if (show){
+    const d = Math.floor((now - base) / DAY);
+    $('#nudgeText').textContent = m.lastBackup
+      ? 'It has been ' + d + ' days since your last backup, and you have changed things since.'
+      : 'You have not backed up these boards yet, and you have been using them for ' + d + ' days.';
+  }
+}
+async function askPersist(){
+  try{
+    if (!navigator.storage || !navigator.storage.persist) return;
+    if (navigator.storage.persisted && await navigator.storage.persisted()) return;
+    await navigator.storage.persist();
+  }catch(e){}
+}
+
 /* ---------- sample content ---------- */
 function makeSample(){
   return new Promise(res => {
@@ -876,6 +924,8 @@ async function seed(){
 function wire(){
   $('#newBoard').addEventListener('click', () => { const b = makeBoard('Untitled board'); openBoard(b.id); const t = $('#title'); t.focus(); t.select(); });
   $('#backupBtn').addEventListener('click', doBackup);
+  $('#nudgeBackup').addEventListener('click', doBackup);
+  $('#nudgeLater').addEventListener('click', () => { setMeta('snooze', Date.now() + SNOOZE_DAYS * DAY); checkReminder(); });
   $('#restoreIn').addEventListener('change', onRestoreFile);
   $('#menuBtn').addEventListener('click', openDrawer);
   $('#scrim').addEventListener('click', closeDrawer);
@@ -965,15 +1015,23 @@ async function init(){
       const cur = await DB.tx('meta', 'readonly', st => st.get('cur')), sd = await DB.tx('meta', 'readonly', st => st.get('seeded'));
       if (cur && S.boards.some(b => b.id === cur.v)) S.cur = cur.v;
       seeded = !!sd;
+      (await DB.all('meta')).forEach(r => { S.meta[r.k] = r.v; });
     }catch(e){ S.persist = false; }
   }
   if (!S.persist) warn(true);
-  if (!S.boards.length && !seeded) await seed();
+  let didSeed = false;
+  if (!S.boards.length && !seeded){ await seed(); didSeed = true; clearTimeout(editT); editT = null; S.meta.lastEdit = 0; }
+  if (S.persist && !S.meta.firstSeen){
+    await setMeta('firstSeen', Date.now());
+    if (!didSeed && S.cards.length) await setMeta('lastEdit', Date.now());
+  }
   if (!S.boards.length) S.cur = makeBoard('Untitled board').id;
   if (!S.cur || !S.boards.some(b => b.id === S.cur)) S.cur = sortedBoards()[0].id;
   S.z = Math.max(10, ...S.cards.map(c => c.z || 0));
   wire();
   openBoard(S.cur);
+  checkReminder();
+  askPersist();
 }
 init();
 })();
