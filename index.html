@@ -1,0 +1,982 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Muster Boards</title>
+<meta name="claude:search" content="A board-based reference app for collecting images, notes and links on a pannable, zoomable canvas. Paste or drop images, add sticky notes and link cards, save paint colors picked from an image, and link boards to each other, much like Milanote or a pinboard. The background is a cutting-mat grid. Boards are stored in the browser and can be backed up to a file and restored.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a boards rail on the left and a scrollable cutting-mat canvas on the right. Cards sit on the mat like pieces on a painting table. */
+:root{
+  color-scheme:light;
+  padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
+  --font-display:'Barlow Condensed','Arial Narrow',system-ui,sans-serif;
+  --font-body:'Barlow',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --font-mono:'IBM Plex Mono',ui-monospace,Menlo,Consolas,monospace;
+  --bg:#eceee9; --panel:#f6f7f3; --ink:#1b231f; --ink-2:#56625b; --line:#d2d8d0;
+  --accent:#d39a1e; --accent-ink:#1d1704;
+  --mat:#a9bcab; --mat-line:rgba(255,255,255,.34); --mat-line-2:rgba(255,255,255,.6);
+  --card:#fbfbf8; --card-ink:#1b231f; --card-line:rgba(20,30,24,.2);
+  --shadow:0 1px 0 rgba(0,0,0,.06),0 8px 16px -8px rgba(10,25,15,.45);
+  --danger:#b3361f;
+  --n-yellow:#f4e49a; --n-blue:#bcd3ee; --n-green:#c4e2b9; --n-rose:#f0c3c3; --n-ink:#1d231f;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#131814; --panel:#1a211c; --ink:#e6ece7; --ink-2:#9aa79f; --line:#2a342d;
+    --accent:#e0a23a; --accent-ink:#1d1704;
+    --mat:#1c2f25; --mat-line:rgba(255,255,255,.05); --mat-line-2:rgba(255,255,255,.1);
+    --card:#222b26; --card-ink:#e6ece7; --card-line:rgba(255,255,255,.14);
+    --shadow:0 1px 0 rgba(0,0,0,.4),0 10px 18px -8px rgba(0,0,0,.7);
+    --danger:#f0806a;
+    --n-yellow:#6b5f22; --n-blue:#2c4565; --n-green:#2f5230; --n-rose:#603636; --n-ink:#f0f3ee;
+    color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#131814; --panel:#1a211c; --ink:#e6ece7; --ink-2:#9aa79f; --line:#2a342d;
+  --accent:#e0a23a; --accent-ink:#1d1704;
+  --mat:#1c2f25; --mat-line:rgba(255,255,255,.05); --mat-line-2:rgba(255,255,255,.1);
+  --card:#222b26; --card-ink:#e6ece7; --card-line:rgba(255,255,255,.14);
+  --shadow:0 1px 0 rgba(0,0,0,.4),0 10px 18px -8px rgba(0,0,0,.7);
+  --danger:#f0806a;
+  --n-yellow:#6b5f22; --n-blue:#2c4565; --n-green:#2f5230; --n-rose:#603636; --n-ink:#f0f3ee;
+  color-scheme:dark;
+}
+
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font-body);font-size:15px;line-height:1.4;overflow:hidden}
+img{max-width:100%}
+[hidden]{display:none!important}
+button,input,textarea{font-family:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+.app{display:grid;grid-template-columns:244px minmax(0,1fr);height:100%}
+
+/* Boards rail */
+.side{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;min-width:0;
+  padding-block:16px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:12px}
+.brand{font:700 26px/1 var(--font-display);letter-spacing:.08em;text-transform:uppercase}
+.brand small{display:block;font:400 13px/1.3 var(--font-body);letter-spacing:0;text-transform:none;color:var(--ink-2);margin-top:6px}
+.boards{list-style:none;margin:16px 0 10px;padding:0;overflow:auto;flex:1;min-height:0;display:flex;flex-direction:column;gap:2px}
+.bitem{display:flex;gap:10px;align-items:baseline;width:100%;text-align:left;background:none;border:0;border-radius:6px;padding:8px 10px;color:var(--ink);font:500 15px var(--font-body);cursor:pointer}
+.bitem:hover{background:var(--line)}
+.bitem[aria-current="true"]{background:var(--ink);color:var(--bg)}
+.bname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bcount{font:500 12px var(--font-mono);opacity:.65}
+.foot{margin:10px 0 0;font-size:12px;color:var(--ink-2)}
+.sidebtns{display:flex;gap:8px;margin-top:8px}
+.sidebtns .btn{flex:1;justify-content:center;text-align:center}
+
+.btn{font:600 13px var(--font-body);padding:7px 12px;border-radius:6px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;line-height:1.2;min-height:34px}
+.btn:hover{border-color:var(--ink-2)}
+.btn:disabled{opacity:.6;cursor:default}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border-color:transparent}
+.btn.primary:hover{filter:brightness(1.06)}
+.btn.danger{color:var(--danger)}
+.btn.danger.armed{background:var(--danger);color:#fff;border-color:transparent}
+.filebtn{position:relative;display:inline-flex;align-items:center}
+.filebtn input{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none}
+.filebtn:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+
+/* Main column */
+.main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.warn{background:var(--danger);color:#fff;font-size:13px;padding:6px 16px}
+.top{background:var(--panel);border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;
+  padding-block:10px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.menu-btn{display:none}
+.title{font:700 28px/1.1 var(--font-display);letter-spacing:.03em;border:0;background:transparent;color:var(--ink);min-width:0;flex:1 1 200px;padding:2px 4px;border-radius:4px}
+.zoom{display:flex;align-items:center;border:1px solid var(--line);border-radius:6px;background:var(--panel)}
+.zb{width:34px;height:32px;border:0;background:none;color:var(--ink);font:600 17px var(--font-body);cursor:pointer;border-radius:6px}
+.zb:hover{background:var(--line)}
+#zval{font:500 12px var(--font-mono);min-width:44px;text-align:center}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-bottom:1px solid var(--line);background:var(--bg);
+  padding-block:8px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.hint{color:var(--ink-2);font-size:13px;margin-left:4px}
+.refs{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-left:auto;font-size:13px;color:var(--ink-2)}
+.chipb{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:999px;padding:3px 10px;font:500 12px var(--font-body);cursor:pointer}
+.chipb:hover{border-color:var(--ink-2)}
+.popwrap{position:relative}
+.pop{position:absolute;z-index:50;top:calc(100% + 6px);left:0;min-width:220px;max-width:min(320px,86vw);background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);padding:6px;display:flex;flex-direction:column;gap:2px;max-height:50vh;overflow:auto}
+.pop-h{font:600 11px var(--font-body);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-2);padding:6px 8px 4px}
+.pop-i{text-align:left;border:0;background:none;color:var(--ink);padding:8px;border-radius:5px;font:500 14px var(--font-body);cursor:pointer}
+.pop-i:hover{background:var(--line)}
+.pop-i.new{color:var(--ink-2)}
+
+/* Canvas */
+.canvaswrap{position:relative;flex:1;min-height:0;display:flex}
+.viewport{position:relative;flex:1;min-width:0;overflow:auto;background:var(--mat);overscroll-behavior:contain}
+.world{position:relative}
+.viewport{cursor:grab}
+.viewport.panning{cursor:grabbing}
+.viewport.panning .card{pointer-events:none}
+.card{cursor:default}
+#zval{cursor:pointer;background:none;border:0;color:inherit}
+.stage{position:absolute;left:0;top:0;transform-origin:0 0;
+  background-image:linear-gradient(var(--mat-line-2) 1px,transparent 1px),linear-gradient(90deg,var(--mat-line-2) 1px,transparent 1px),linear-gradient(var(--mat-line) 1px,transparent 1px),linear-gradient(90deg,var(--mat-line) 1px,transparent 1px);
+  background-size:240px 240px,240px 240px,48px 48px,48px 48px}
+.empty{position:absolute;inset:0;display:grid;place-items:center;padding:24px;pointer-events:none}
+.empty div{max-width:340px;background:var(--panel);border:1px dashed var(--ink-2);border-radius:10px;padding:16px 20px}
+.empty h2{margin:0 0 4px;font:700 24px/1.1 var(--font-display);letter-spacing:.05em;text-transform:uppercase}
+.empty p{margin:0;color:var(--ink-2);font-size:14px}
+
+/* Cards */
+.card{position:absolute;background:var(--card);color:var(--card-ink);border:1px solid var(--card-line);border-radius:8px;box-shadow:var(--shadow);display:flex;flex-direction:column;min-width:0}
+.card.picking{outline:2px solid var(--accent);outline-offset:2px}
+.grip{display:flex;align-items:center;gap:2px;min-height:32px;padding:3px 4px 3px 10px;cursor:grab;touch-action:none;user-select:none}
+.grip .kind{flex:1;font:600 11px var(--font-body);letter-spacing:.1em;text-transform:uppercase;opacity:.75}
+.ibtn{border:0;background:transparent;color:inherit;cursor:pointer;border-radius:4px;padding:4px 7px;min-height:26px;font:600 11px var(--font-body);letter-spacing:.04em;text-decoration:none;display:inline-flex;align-items:center}
+.ibtn:hover{background:rgba(127,127,127,.22)}
+.ibtn[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
+.ibtn.x{font-size:16px;line-height:1;padding:4px 8px}
+@media (pointer:coarse){.ibtn{min-height:34px;padding:6px 10px}}
+.pickhint{display:none;padding:0 10px 6px;font-size:12px;color:var(--ink-2)}
+.card.picking .pickhint{display:block}
+
+.imgwrap{position:relative;line-height:0;touch-action:none;cursor:grab;background:rgba(127,127,127,.12)}
+.card.picking .imgwrap{cursor:crosshair}
+.imgwrap img{display:block;width:100%;height:auto;pointer-events:none;user-select:none;-webkit-user-drag:none}
+.loupe{position:absolute;width:56px;height:56px;border-radius:50%;border:3px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.55),0 6px 14px rgba(0,0,0,.45);pointer-events:none;transform:translate(-50%,-135%);z-index:5}
+.loupe span{position:absolute;top:calc(100% + 5px);left:50%;transform:translateX(-50%);font:500 11px/1.2 var(--font-mono);background:#111;color:#fff;padding:2px 5px;border-radius:4px;white-space:nowrap}
+
+.fld{width:100%;border:0;border-bottom:1px solid var(--card-line);background:transparent;color:inherit;padding:5px 2px;font:inherit;border-radius:0}
+.fld:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:3px;border-bottom-color:transparent}
+textarea.fld{resize:none;display:block}
+.caption{border:0;border-top:1px solid var(--card-line);padding:9px 10px;font:400 14px/1.4 var(--font-body);min-height:58px}
+.sws{display:flex;flex-direction:column}
+.sw{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 10px;border-top:1px solid var(--card-line)}
+.chip{width:30px;height:30px;border-radius:6px;border:1px solid rgba(0,0,0,.35);cursor:pointer;flex:none;padding:0}
+.hex{font:500 12px var(--font-mono);cursor:pointer;background:none;border:0;color:inherit;padding:3px 4px;border-radius:4px;flex:none}
+.hex:hover{background:rgba(127,127,127,.2)}
+.pname{flex:1;min-width:0;border:0;border-bottom:1px dashed var(--card-line);background:transparent;color:inherit;font:400 13px var(--font-body);padding:4px 2px}
+.pname:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:3px;border-bottom-color:transparent}
+
+.card.note{background:var(--nb,var(--n-yellow));color:var(--n-ink);border-color:var(--card-line)}
+.card.note[data-color="yellow"]{--nb:var(--n-yellow)}
+.card.note[data-color="blue"]{--nb:var(--n-blue)}
+.card.note[data-color="green"]{--nb:var(--n-green)}
+.card.note[data-color="rose"]{--nb:var(--n-rose)}
+.dots{display:flex;gap:6px;margin-right:4px}
+.dot{width:16px;height:16px;border-radius:50%;border:0;padding:0;cursor:pointer;outline:1px solid var(--card-line);outline-offset:0}
+.dot[data-c="yellow"]{background:var(--n-yellow)}
+.dot[data-c="blue"]{background:var(--n-blue)}
+.dot[data-c="green"]{background:var(--n-green)}
+.dot[data-c="rose"]{background:var(--n-rose)}
+.card.note[data-color="yellow"] .dot[data-c="yellow"],.card.note[data-color="blue"] .dot[data-c="blue"],.card.note[data-color="green"] .dot[data-c="green"],.card.note[data-color="rose"] .dot[data-c="rose"]{outline:2px solid var(--n-ink)}
+.ntext{flex:1;min-height:60px;border:0;background:transparent;color:inherit;font:500 15px/1.4 var(--font-body);padding:2px 12px 16px;resize:none;width:100%}
+.ntext:focus-visible{outline:none}
+
+.lbody{display:flex;flex-direction:column;gap:6px;padding:2px 10px 14px}
+.ltitle{font:600 16px var(--font-body)}
+.lurl{font:400 12px var(--font-mono)}
+.lhost{font-size:12px;opacity:.7;min-height:1em}
+.lnote{font:400 14px/1.4 var(--font-body);min-height:44px}
+
+.card.board{background:var(--ink);color:var(--bg);border-color:transparent}
+.bl{display:flex;flex-direction:column;gap:3px;text-align:left;background:none;border:0;color:inherit;cursor:pointer;padding:4px 12px 16px;width:100%;font:inherit;border-radius:0 0 8px 8px}
+.bl-name{font:700 26px/1.1 var(--font-display);letter-spacing:.03em;overflow-wrap:anywhere}
+.bl-meta{font:500 12px var(--font-body);opacity:.75}
+
+.rs{position:absolute;right:0;bottom:0;width:20px;height:20px;cursor:nwse-resize;touch-action:none;opacity:.5;color:inherit;
+  background:linear-gradient(135deg,transparent 0 52%,currentColor 52% 58%,transparent 58% 72%,currentColor 72% 78%,transparent 78%)}
+
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(18px + env(safe-area-inset-bottom,0px));z-index:100;background:var(--ink);color:var(--bg);border-radius:8px;padding:9px 14px;font-size:14px;display:flex;gap:14px;align-items:center;box-shadow:var(--shadow);max-width:calc(100vw - 32px)}
+.tbtn{background:none;border:0;color:var(--accent);font:600 14px var(--font-body);cursor:pointer;padding:0}
+.scrim{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:35}
+
+/* Restore dialog */
+.dlg-wrap{position:fixed;inset:0;z-index:90;display:grid;place-items:center;background:rgba(0,0,0,.5);padding:16px}
+.dlg{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);width:100%;max-width:440px;padding:18px 20px;display:flex;flex-direction:column;gap:10px}
+.dlg h2{margin:0;font:700 24px/1.1 var(--font-display);letter-spacing:.05em;text-transform:uppercase}
+.dlg p{margin:0;font-size:14px}
+.dlg .dlg-note{color:var(--ink-2);font-size:13px}
+.dlg-btns{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:4px}
+
+@media (max-width:760px){
+  .app{grid-template-columns:minmax(0,1fr)}
+  .side{position:fixed;z-index:40;top:0;bottom:0;left:0;width:min(300px,86vw);transform:translateX(-105%);transition:transform .18s ease;
+    padding-top:calc(16px + env(safe-area-inset-top,0px));padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
+  .side.open{transform:none;box-shadow:0 0 40px rgba(0,0,0,.45)}
+  .menu-btn{display:inline-flex;align-items:center}
+  .hint{display:none}
+  .refs{margin-left:0}
+  .title{font-size:24px}
+}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<div class="app">
+  <aside class="side" id="side" aria-label="Boards">
+    <div class="brand">Muster<small>Reference boards for painting</small></div>
+    <ul class="boards" id="boards"></ul>
+    <button class="btn" id="newBoard" type="button">+ New board</button>
+    <div class="sidebtns">
+      <button class="btn" id="backupBtn" type="button" title="Save every board, image and color to a file">Back up</button>
+      <label class="btn filebtn" for="restoreIn" title="Load boards from a backup file">Restore<input id="restoreIn" type="file" accept=".json,application/json"></label>
+    </div>
+    <p class="foot">Boards save automatically in this browser. Back up to keep a copy or move to another device.</p>
+  </aside>
+
+  <main class="main">
+    <div class="warn" id="warn" role="alert" hidden>Saving is not working in this view, so your boards will be lost when you close the page.</div>
+    <header class="top">
+      <button class="btn menu-btn" id="menuBtn" type="button">Boards</button>
+      <input class="title" id="title" type="text" maxlength="80" aria-label="Board name" placeholder="Board name">
+      <div class="zoom" role="group" aria-label="Zoom">
+        <button class="zb" id="zout" type="button" aria-label="Zoom out">&minus;</button>
+        <span id="zval" title="Click to reset to 100%">100%</span>
+        <button class="zb" id="zin" type="button" aria-label="Zoom in">+</button>
+      </div>
+      <button class="btn danger" id="delBoard" type="button">Delete board</button>
+    </header>
+    <div class="tools">
+      <button class="btn primary" id="addNote" type="button">+ Note</button>
+      <label class="btn filebtn" for="fileIn">+ Image<input id="fileIn" type="file" accept="image/*" multiple></label>
+      <button class="btn" id="addLink" type="button">+ Link</button>
+      <div class="popwrap">
+        <button class="btn" id="addBoard" type="button">+ Board link</button>
+        <div class="pop" id="pop" hidden></div>
+      </div>
+      <span class="hint">Paste images with Ctrl/Cmd+V or drop files on the mat. Drag the mat to pan, scroll to zoom.</span>
+      <div class="refs" id="refs" hidden></div>
+    </div>
+    <div class="canvaswrap">
+      <div class="viewport" id="viewport"><div class="world" id="world"><div class="stage" id="stage"></div></div></div>
+      <div class="empty" id="empty" hidden><div><h2>Empty mat</h2><p>Paste an image with Ctrl/Cmd+V, drop image files here, or add a note.</p></div></div>
+    </div>
+  </main>
+</div>
+<div class="scrim" id="scrim" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script>
+(function(){
+'use strict';
+
+const $ = (s, el) => (el || document).querySelector(s);
+const MINZ = .25, MAXZ = 2.5;
+const S = { boards: [], cards: [], cur: null, sc: 1, z: 10, spawn: 0, persist: false };
+const urls = new Map(), pending = new Map(), timers = new Map();
+const scale = () => S.sc;
+const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
+const cardsOf = id => S.cards.filter(c => c.boardId === id);
+const curBoard = () => S.boards.find(b => b.id === S.cur);
+const sortedBoards = () => S.boards.slice().sort((a, b) => a.t - b.t);
+
+function h(tag, props, ...kids){
+  const e = document.createElement(tag);
+  for (const k in (props || {})){
+    const v = props[k];
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, '');
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  kids.flat().forEach(c => { if (c == null || c === false) return; e.append(c.nodeType ? c : document.createTextNode(c)); });
+  return e;
+}
+
+/* ---------- storage (IndexedDB, this browser only) ---------- */
+function warn(on){ $('#warn').hidden = !on; }
+const DB = {
+  db: null,
+  open(){
+    return new Promise(res => {
+      try{
+        if (!window.indexedDB) return res(false);
+        const r = indexedDB.open('muster-boards', 1);
+        r.onupgradeneeded = () => { const d = r.result; ['boards','cards','meta'].forEach(n => d.createObjectStore(n, { keyPath: n === 'meta' ? 'k' : 'id' })); };
+        r.onsuccess = () => { DB.db = r.result; res(true); };
+        r.onerror = () => res(false);
+        r.onblocked = () => res(false);
+      }catch(e){ res(false); }
+    });
+  },
+  tx(store, mode, fn){
+    return new Promise((res, rej) => {
+      try{
+        const t = DB.db.transaction(store, mode);
+        const rq = fn(t.objectStore(store));
+        t.oncomplete = () => res(rq && rq.result);
+        t.onerror = () => rej(t.error);
+        t.onabort = () => rej(t.error);
+      }catch(e){ rej(e); }
+    });
+  },
+  all(s){ return DB.tx(s, 'readonly', st => st.getAll()); },
+  put(s, v){ return DB.db ? DB.tx(s, 'readwrite', st => st.put(v)).catch(() => warn(true)) : Promise.resolve(); },
+  del(s, id){ return DB.db ? DB.tx(s, 'readwrite', st => st.delete(id)).catch(() => {}) : Promise.resolve(); }
+};
+function saveCard(c, delay){
+  pending.set(c.id, c);
+  clearTimeout(timers.get(c.id));
+  timers.set(c.id, setTimeout(() => flushOne(c.id), delay == null ? 350 : delay));
+}
+function flushOne(id){
+  const c = pending.get(id); if (!c) return;
+  pending.delete(id); clearTimeout(timers.get(id)); timers.delete(id);
+  DB.put('cards', c);
+}
+function flushAll(){ [...pending.keys()].forEach(flushOne); if (boardTimer){ clearTimeout(boardTimer); boardTimer = null; const b = curBoard(); if (b) DB.put('boards', b); } }
+let boardTimer = null;
+function saveBoard(b){ clearTimeout(boardTimer); boardTimer = setTimeout(() => { boardTimer = null; DB.put('boards', b); }, 350); }
+addEventListener('pagehide', flushAll);
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushAll(); });
+
+/* ---------- small helpers ---------- */
+function toast(msg, label, fn){
+  const t = $('#toast'); t.textContent = '';
+  t.append(h('span', { text: msg }));
+  if (label){ const b = h('button', { class: 'tbtn', type: 'button', text: label }); b.addEventListener('click', () => { fn(); t.hidden = true; }); t.append(b); }
+  t.hidden = false; clearTimeout(toast.t);
+  toast.t = setTimeout(() => { t.hidden = true; }, label ? 6000 : 3200);
+}
+async function copy(txt){
+  const up = txt.toUpperCase();
+  try{ await navigator.clipboard.writeText(txt); toast('Copied ' + up); }
+  catch(e){
+    const ta = h('textarea', { style: 'position:fixed;opacity:0;left:-9999px' }); ta.value = txt;
+    document.body.append(ta); ta.select(); let ok = false;
+    try{ ok = document.execCommand('copy'); }catch(_){}
+    ta.remove(); toast(ok ? 'Copied ' + up : up);
+  }
+}
+function toHex(r, g, b){ return '#' + [r, g, b].map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join(''); }
+function safeUrl(s){
+  s = (s || '').trim(); if (!s) return null;
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
+  try{ const u = new URL(s); return (u.protocol === 'https:' || u.protocol === 'http:') ? u.href : null; }catch(e){ return null; }
+}
+function autosize(t){ t.style.height = 'auto'; t.style.height = (t.scrollHeight + 2) + 'px'; }
+function imgUrl(c){ let u = urls.get(c.id); if (!u){ u = URL.createObjectURL(c.blob); urls.set(c.id, u); } return u; }
+const cardEl = id => $('#stage [data-id="' + id + '"]');
+
+/* ---------- world, zoom, placement ---------- */
+function updateWorld(){
+  let mw = 3000, mh = 2000;
+  cardsOf(S.cur).forEach(c => {
+    const el = cardEl(c.id), hh = el ? el.offsetHeight : (c.h || 240);
+    mw = Math.max(mw, c.x + c.w + 800); mh = Math.max(mh, c.y + hh + 800);
+  });
+  const sc = scale(), st = $('#stage'), wd = $('#world'), vpt = $('#viewport');
+  mw = Math.max(mw, Math.ceil(vpt.clientWidth / sc)); mh = Math.max(mh, Math.ceil(vpt.clientHeight / sc));
+  st.style.width = mw + 'px'; st.style.height = mh + 'px'; st.style.transform = 'scale(' + sc + ')';
+  wd.style.width = (mw * sc) + 'px'; wd.style.height = (mh * sc) + 'px';
+  $('#zval').textContent = Math.round(sc * 100) + '%';
+}
+function setZoom(ns, clientX, clientY){
+  ns = Math.max(MINZ, Math.min(MAXZ, ns)); if (Math.abs(ns - S.sc) < 0.0005) return;
+  const vp = $('#viewport'), r = vp.getBoundingClientRect(), old = scale();
+  const ax = clientX == null ? vp.clientWidth / 2 : clientX - r.left;
+  const ay = clientY == null ? vp.clientHeight / 2 : clientY - r.top;
+  const wx = (vp.scrollLeft + ax) / old, wy = (vp.scrollTop + ay) / old;
+  S.sc = ns; updateWorld();
+  vp.scrollLeft = wx * ns - ax; vp.scrollTop = wy * ns - ay;
+}
+function spawnPos(w, hh, at){
+  if (at) return { x: Math.max(0, Math.round(at.x - w / 2)), y: Math.max(0, Math.round(at.y - 40)) };
+  const vp = $('#viewport'), sc = scale(), n = S.spawn++ % 6;
+  const cx = (vp.scrollLeft + vp.clientWidth / 2) / sc, cy = (vp.scrollTop + vp.clientHeight / 2) / sc;
+  return { x: Math.max(16, Math.round(cx - w / 2 - 50 + n * 28)), y: Math.max(16, Math.round(cy - hh / 2 - 50 + n * 28)) };
+}
+function bringFront(c, el){ if (c.z === S.z) return; c.z = ++S.z; el.style.zIndex = c.z; saveCard(c, 600); }
+
+/* ---------- dragging and resizing ---------- */
+function startDrag(e, c, el, target){
+  if (e.button !== undefined && e.button !== 0) return;
+  e.preventDefault();
+  const sx = e.clientX, sy = e.clientY, ox = c.x, oy = c.y; let moved = false;
+  target.setPointerCapture(e.pointerId);
+  const mv = ev => {
+    const sc = scale(), dx = (ev.clientX - sx) / sc, dy = (ev.clientY - sy) / sc;
+    if (Math.abs(dx) + Math.abs(dy) > 2) moved = true;
+    c.x = Math.max(0, Math.round(ox + dx)); c.y = Math.max(0, Math.round(oy + dy));
+    el.style.left = c.x + 'px'; el.style.top = c.y + 'px';
+  };
+  const up = () => {
+    target.removeEventListener('pointermove', mv); target.removeEventListener('pointerup', up); target.removeEventListener('pointercancel', up);
+    if (moved){ updateWorld(); saveCard(c, 0); }
+  };
+  target.addEventListener('pointermove', mv); target.addEventListener('pointerup', up); target.addEventListener('pointercancel', up);
+}
+function gripDrag(grip, c, el){
+  grip.addEventListener('pointerdown', e => { if (e.target.closest('button,a,input,textarea')) return; startDrag(e, c, el, grip); });
+}
+function resizer(c, el, both){
+  const r = h('div', { class: 'rs', title: 'Drag to resize' });
+  r.addEventListener('pointerdown', e => {
+    e.preventDefault(); e.stopPropagation(); r.setPointerCapture(e.pointerId);
+    const sx = e.clientX, sy = e.clientY, ow = c.w, oh = c.h || el.offsetHeight;
+    const mv = ev => {
+      const sc = scale();
+      c.w = Math.max(170, Math.round(ow + (ev.clientX - sx) / sc)); el.style.width = c.w + 'px';
+      if (both){ c.h = Math.max(100, Math.round(oh + (ev.clientY - sy) / sc)); el.style.height = c.h + 'px'; }
+      el.querySelectorAll('.caption').forEach(autosize);
+    };
+    const up = () => {
+      r.removeEventListener('pointermove', mv); r.removeEventListener('pointerup', up); r.removeEventListener('pointercancel', up);
+      updateWorld(); saveCard(c, 0);
+    };
+    r.addEventListener('pointermove', mv); r.addEventListener('pointerup', up); r.addEventListener('pointercancel', up);
+  });
+  return r;
+}
+
+/* ---------- cards ---------- */
+function baseEl(c){
+  const el = h('div', { class: 'card ' + c.type, 'data-id': c.id });
+  el.style.left = c.x + 'px'; el.style.top = c.y + 'px'; el.style.width = c.w + 'px'; el.style.zIndex = c.z || 1;
+  el.addEventListener('pointerdown', () => bringFront(c, el), true);
+  return el;
+}
+function delBtn(c){ return h('button', { class: 'ibtn x', type: 'button', 'aria-label': 'Delete card', title: 'Delete card', text: '×', onclick: () => delCard(c) }); }
+
+function buildCard(c){
+  if (c.type === 'image') return buildImage(c);
+  if (c.type === 'note') return buildNote(c);
+  if (c.type === 'link') return buildLink(c);
+  return buildBoardLink(c);
+}
+
+function buildImage(c){
+  c.swatches = c.swatches || [];
+  const el = baseEl(c);
+  const pickBtn = h('button', { class: 'ibtn', type: 'button', 'aria-pressed': 'false', title: 'Turn on, then click the image to save a color', text: 'Pick colors' });
+  const sugBtn = h('button', { class: 'ibtn', type: 'button', title: 'Add the most common colors from this image', text: 'Suggest' });
+  const grip = h('div', { class: 'grip' }, h('span', { class: 'kind', text: 'Image' }), pickBtn, sugBtn, delBtn(c));
+  gripDrag(grip, c, el);
+  const hint = h('div', { class: 'pickhint', text: 'Click the image to save the color under the cursor.' });
+  const img = h('img', { alt: 'Reference image', draggable: 'false' });
+  if (c.blob instanceof Blob) img.src = imgUrl(c);
+  img.addEventListener('load', updateWorld);
+  const loupe = h('div', { class: 'loupe', hidden: true }, h('span', { text: '#000000' }));
+  const wrap = h('div', { class: 'imgwrap' }, img, loupe);
+  const cap = h('textarea', { class: 'fld caption', rows: '2', placeholder: 'Notes: which parts to copy, which paints to try…', 'aria-label': 'Image notes' });
+  cap.value = c.caption || '';
+  cap.addEventListener('input', () => { c.caption = cap.value; autosize(cap); saveCard(c); });
+  const sws = h('div', { class: 'sws' });
+
+  function renderSw(){
+    sws.textContent = '';
+    c.swatches.forEach((s, i) => {
+      const chip = h('button', { class: 'chip', type: 'button', title: 'Copy ' + s.hex, 'aria-label': 'Copy ' + s.hex, onclick: () => copy(s.hex) });
+      chip.style.background = s.hex;
+      const hex = h('button', { class: 'hex', type: 'button', text: s.hex.toUpperCase(), onclick: () => copy(s.hex) });
+      const nm = h('input', { class: 'pname', type: 'text', maxlength: '60', placeholder: 'Paint name', 'aria-label': 'Paint name for ' + s.hex });
+      nm.value = s.name || '';
+      nm.addEventListener('input', () => { s.name = nm.value; saveCard(c); });
+      const rm = h('button', { class: 'ibtn x', type: 'button', 'aria-label': 'Remove ' + s.hex, text: '×', onclick: () => { c.swatches.splice(i, 1); saveCard(c, 0); renderSw(); updateWorld(); } });
+      sws.append(h('div', { class: 'sw' }, chip, hex, nm, rm));
+    });
+  }
+  function addSw(hex){
+    if (c.swatches.length >= 12){ toast('Up to 12 colors per image.'); return false; }
+    if (c.swatches.some(s => s.hex === hex)){ toast(hex.toUpperCase() + ' is already saved.'); return false; }
+    c.swatches.push({ hex, name: '' }); saveCard(c, 0); renderSw(); updateWorld(); return true;
+  }
+
+  let picking = false, cnv = null, ctx = null, down = false;
+  function load(){
+    if (ctx) return true;
+    if (!img.naturalWidth) return false;
+    try{
+      cnv = document.createElement('canvas'); cnv.width = img.naturalWidth; cnv.height = img.naturalHeight;
+      ctx = cnv.getContext('2d', { willReadFrequently: true }); ctx.drawImage(img, 0, 0); return true;
+    }catch(e){ ctx = null; return false; }
+  }
+  function at(ev){
+    if (!load()) return null;
+    const r = wrap.getBoundingClientRect();
+    const px = Math.min(cnv.width - 1, Math.max(0, Math.round((ev.clientX - r.left) / r.width * (cnv.width - 1))));
+    const py = Math.min(cnv.height - 1, Math.max(0, Math.round((ev.clientY - r.top) / r.height * (cnv.height - 1))));
+    const rad = Math.max(1, Math.round(cnv.width / 600));
+    const x0 = Math.max(0, px - rad), y0 = Math.max(0, py - rad), x1 = Math.min(cnv.width, px + rad + 1), y1 = Math.min(cnv.height, py + rad + 1);
+    let d; try{ d = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data; }catch(e){ return null; }
+    let R = 0, G = 0, B = 0, N = 0;
+    for (let i = 0; i < d.length; i += 4){ if (d[i + 3] < 20) continue; R += d[i]; G += d[i + 1]; B += d[i + 2]; N++; }
+    if (!N) return null;
+    return { hex: toHex(R / N, G / N, B / N), x: ev.clientX - r.left, y: ev.clientY - r.top };
+  }
+  function showLoupe(s){
+    if (!s){ loupe.hidden = true; return; }
+    loupe.hidden = false; loupe.style.left = s.x + 'px'; loupe.style.top = s.y + 'px';
+    loupe.style.background = s.hex; loupe.firstChild.textContent = s.hex.toUpperCase();
+  }
+  function setPick(on){
+    if (on){
+      document.querySelectorAll('.card.picking').forEach(x => { if (x._setPick) x._setPick(false); });
+      if (!load()){ toast('The image is still loading. Try again in a moment.'); return; }
+    }
+    picking = on; el.classList.toggle('picking', on);
+    pickBtn.setAttribute('aria-pressed', String(on)); pickBtn.textContent = on ? 'Done picking' : 'Pick colors';
+    if (!on) loupe.hidden = true;
+  }
+  el._setPick = setPick;
+  pickBtn.addEventListener('click', () => setPick(!picking));
+
+  wrap.addEventListener('pointerdown', e => {
+    if (!picking){ startDrag(e, c, el, wrap); return; }
+    e.preventDefault(); down = true; wrap.setPointerCapture(e.pointerId); showLoupe(at(e));
+  });
+  wrap.addEventListener('pointermove', e => { if (picking) showLoupe(at(e)); });
+  wrap.addEventListener('pointerleave', () => { if (picking) loupe.hidden = true; });
+  wrap.addEventListener('pointerup', e => {
+    if (!picking || !down) return; down = false;
+    const s = at(e); if (s) addSw(s.hex);
+    if (e.pointerType !== 'mouse') loupe.hidden = true;
+  });
+
+  sugBtn.addEventListener('click', () => {
+    if (!load()){ toast('The image is still loading. Try again in a moment.'); return; }
+    const k = Math.min(1, 64 / Math.max(cnv.width, cnv.height));
+    const sc = document.createElement('canvas'); sc.width = Math.max(1, Math.round(cnv.width * k)); sc.height = Math.max(1, Math.round(cnv.height * k));
+    const sx = sc.getContext('2d', { willReadFrequently: true }); sx.drawImage(cnv, 0, 0, sc.width, sc.height);
+    let d; try{ d = sx.getImageData(0, 0, sc.width, sc.height).data; }catch(e){ return; }
+    const bins = new Map();
+    for (let i = 0; i < d.length; i += 4){
+      if (d[i + 3] < 200) continue;
+      const key = ((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4);
+      let b = bins.get(key); if (!b){ b = [0, 0, 0, 0]; bins.set(key, b); }
+      b[0]++; b[1] += d[i]; b[2] += d[i + 1]; b[3] += d[i + 2];
+    }
+    const list = [...bins.values()].map(b => ({ n: b[0], r: b[1] / b[0], g: b[2] / b[0], b: b[3] / b[0] })).sort((a, b) => b.n - a.n);
+    const dist = (a, b) => Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
+    const out = [];
+    for (const col of list){ if (out.every(o => dist(o, col) > 45)) out.push(col); if (out.length >= 5) break; }
+    let added = 0;
+    out.forEach(col => {
+      if (c.swatches.length >= 12) return;
+      const hex = toHex(col.r, col.g, col.b);
+      const near = c.swatches.some(s => { const m = /^#(..)(..)(..)$/.exec(s.hex); return m && dist({ r: parseInt(m[1], 16), g: parseInt(m[2], 16), b: parseInt(m[3], 16) }, col) < 18; });
+      if (!near){ c.swatches.push({ hex, name: '' }); added++; }
+    });
+    if (added){ saveCard(c, 0); renderSw(); updateWorld(); toast('Added ' + added + (added === 1 ? ' color' : ' colors') + '. Delete any that are background.'); }
+    else toast('No new colors to add.');
+  });
+
+  renderSw();
+  el.append(grip, hint, wrap, cap, sws, resizer(c, el, false));
+  requestAnimationFrame(() => autosize(cap));
+  return el;
+}
+
+function buildNote(c){
+  const el = baseEl(c); el.style.height = c.h + 'px'; el.dataset.color = c.color || 'yellow';
+  const dots = h('span', { class: 'dots' }, ['yellow', 'blue', 'green', 'rose'].map(n =>
+    h('button', { class: 'dot', type: 'button', 'data-c': n, 'aria-label': 'Note color ' + n, title: n, onclick: () => { c.color = n; el.dataset.color = n; saveCard(c, 0); } })));
+  const grip = h('div', { class: 'grip' }, h('span', { class: 'kind', text: 'Note' }), dots, delBtn(c));
+  gripDrag(grip, c, el);
+  const ta = h('textarea', { class: 'ntext', placeholder: 'Type a note…', 'aria-label': 'Note text' });
+  ta.value = c.text || '';
+  ta.addEventListener('input', () => { c.text = ta.value; saveCard(c); });
+  el.append(grip, ta, resizer(c, el, true));
+  return el;
+}
+
+function buildLink(c){
+  const el = baseEl(c);
+  const open = h('a', { class: 'ibtn', target: '_blank', rel: 'noopener noreferrer', text: 'Open ↗', hidden: true });
+  const grip = h('div', { class: 'grip' }, h('span', { class: 'kind', text: 'Link' }), open, delBtn(c));
+  gripDrag(grip, c, el);
+  const title = h('input', { class: 'fld ltitle', type: 'text', maxlength: '120', placeholder: 'Link title', 'aria-label': 'Link title' });
+  const url = h('input', { class: 'fld lurl', type: 'text', inputmode: 'url', autocapitalize: 'off', spellcheck: 'false', placeholder: 'Paste a link (shop, tutorial, gallery)', 'aria-label': 'Link address' });
+  const host = h('div', { class: 'lhost' });
+  const note = h('textarea', { class: 'fld lnote', rows: '2', placeholder: 'Why you saved it', 'aria-label': 'Link notes' });
+  title.value = c.title || ''; url.value = c.url || ''; note.value = c.text || '';
+  function sync(){
+    const u = safeUrl(c.url);
+    if (u){ open.href = u; open.hidden = false; try{ host.textContent = new URL(u).hostname.replace(/^www\./, ''); }catch(e){ host.textContent = ''; } }
+    else { open.removeAttribute('href'); open.hidden = true; host.textContent = ''; }
+  }
+  title.addEventListener('input', () => { c.title = title.value; saveCard(c); });
+  url.addEventListener('input', () => { c.url = url.value.trim(); sync(); saveCard(c); });
+  note.addEventListener('input', () => { c.text = note.value; autosize(note); saveCard(c); });
+  sync();
+  el.append(grip, h('div', { class: 'lbody' }, title, url, host, note), resizer(c, el, false));
+  requestAnimationFrame(() => autosize(note));
+  return el;
+}
+
+function buildBoardLink(c){
+  const el = baseEl(c);
+  const grip = h('div', { class: 'grip' }, h('span', { class: 'kind', text: 'Board link' }), delBtn(c));
+  gripDrag(grip, c, el);
+  const btn = h('button', { class: 'bl', type: 'button', 'data-target': c.target, onclick: () => openBoard(c.target) },
+    h('span', { class: 'bl-name' }), h('span', { class: 'bl-meta' }));
+  el.append(grip, btn, resizer(c, el, false));
+  requestAnimationFrame(refreshBL);
+  return el;
+}
+
+/* ---------- add / delete ---------- */
+function registerCard(c, focusSel){
+  S.cards.push(c); DB.put('cards', c);
+  const el = buildCard(c); $('#stage').append(el);
+  c.z = ++S.z; el.style.zIndex = c.z;
+  updateWorld(); $('#empty').hidden = true; renderSide(); renderRefs();
+  if (focusSel){ const f = el.querySelector(focusSel); if (f) f.focus({ preventScroll: true }); }
+  return el;
+}
+function addNote(text, at){
+  const p = spawnPos(220, 160, at);
+  registerCard({ id: uid(), boardId: S.cur, type: 'note', x: p.x, y: p.y, w: 220, h: 160, color: 'yellow', text: text || '' }, text ? null : '.ntext');
+}
+function addLink(raw, at){
+  const p = spawnPos(260, 160, at), u = safeUrl(raw);
+  let t = ''; if (u){ try{ t = new URL(u).hostname.replace(/^www\./, ''); }catch(e){} }
+  registerCard({ id: uid(), boardId: S.cur, type: 'link', x: p.x, y: p.y, w: 260, title: t, url: raw || '', text: '' }, raw ? null : '.ltitle');
+}
+function addBoardLink(target){
+  const p = spawnPos(220, 100);
+  registerCard({ id: uid(), boardId: S.cur, type: 'board', x: p.x, y: p.y, w: 220, target });
+}
+function prepImage(file){
+  return new Promise((res, rej) => {
+    const u = URL.createObjectURL(file), im = new Image();
+    im.onload = () => {
+      const nw = im.naturalWidth, nh = im.naturalHeight, m = Math.max(nw, nh);
+      if (m <= 2200){ URL.revokeObjectURL(u); return res({ blob: file, nw, nh }); }
+      const k = 2200 / m, cv = document.createElement('canvas');
+      cv.width = Math.round(nw * k); cv.height = Math.round(nh * k);
+      cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height); URL.revokeObjectURL(u);
+      cv.toBlob(b => b ? res({ blob: b, nw: cv.width, nh: cv.height }) : rej(new Error('blob')), 'image/jpeg', .9);
+    };
+    im.onerror = () => { URL.revokeObjectURL(u); rej(new Error('img')); };
+    im.src = u;
+  });
+}
+async function addImage(file, at){
+  try{
+    const r = await prepImage(file);
+    const w = Math.min(r.nw, r.nw >= r.nh ? 340 : 260), p = spawnPos(w, w * r.nh / r.nw + 120, at);
+    registerCard({ id: uid(), boardId: S.cur, type: 'image', x: p.x, y: p.y, w, blob: r.blob, nw: r.nw, nh: r.nh, caption: '', swatches: [] });
+  }catch(e){ toast('That file could not be read as an image.'); }
+}
+function delCard(c){
+  const i = S.cards.indexOf(c); if (i < 0) return;
+  S.cards.splice(i, 1); pending.delete(c.id); clearTimeout(timers.get(c.id)); timers.delete(c.id);
+  DB.del('cards', c.id);
+  const el = cardEl(c.id); if (el) el.remove();
+  $('#empty').hidden = cardsOf(S.cur).length > 0; renderSide(); renderRefs(); updateWorld();
+  toast('Card deleted', 'Undo', () => {
+    S.cards.push(c); DB.put('cards', c);
+    if (S.cur === c.boardId){ $('#stage').append(buildCard(c)); updateWorld(); $('#empty').hidden = true; }
+    renderSide(); renderRefs();
+  });
+}
+
+/* ---------- boards ---------- */
+function makeBoard(name){
+  const b = { id: uid(), name, t: Date.now() + S.boards.length };
+  S.boards.push(b); DB.put('boards', b); return b;
+}
+function renderSide(){
+  const ul = $('#boards'); ul.textContent = '';
+  sortedBoards().forEach(b => {
+    ul.append(h('li', null, h('button', { class: 'bitem', type: 'button', 'aria-current': b.id === S.cur ? 'true' : 'false', onclick: () => openBoard(b.id) },
+      h('span', { class: 'bname', text: b.name || 'Untitled board' }), h('span', { class: 'bcount', text: String(cardsOf(b.id).length) }))));
+  });
+  refreshBL();
+}
+function refreshBL(){
+  document.querySelectorAll('.bl[data-target]').forEach(b => {
+    const t = S.boards.find(x => x.id === b.dataset.target), n = t ? cardsOf(t.id).length : 0;
+    b.querySelector('.bl-name').textContent = t ? (t.name || 'Untitled board') : 'Missing board';
+    b.querySelector('.bl-meta').textContent = n + (n === 1 ? ' card' : ' cards') + ' · Open board →';
+  });
+}
+function renderRefs(){
+  const box = $('#refs'); box.textContent = '';
+  const src = [...new Set(S.cards.filter(c => c.type === 'board' && c.target === S.cur && c.boardId !== S.cur).map(c => c.boardId))]
+    .map(id => S.boards.find(b => b.id === id)).filter(Boolean);
+  box.hidden = !src.length; if (!src.length) return;
+  box.append(h('span', { text: 'Referenced by' }));
+  src.forEach(b => box.append(h('button', { class: 'chipb', type: 'button', text: b.name || 'Untitled board', onclick: () => openBoard(b.id) })));
+}
+function renderStage(){
+  const st = $('#stage'); st.textContent = '';
+  cardsOf(S.cur).forEach(c => st.append(buildCard(c)));
+  $('#empty').hidden = cardsOf(S.cur).length > 0; updateWorld();
+}
+function openBoard(id){
+  if (!S.boards.some(b => b.id === id)) return;
+  S.cur = id; DB.put('meta', { k: 'cur', v: id });
+  closeDrawer(); $('#pop').hidden = true; disarmDelete();
+  $('#title').value = curBoard().name;
+  renderSide(); renderRefs(); renderStage();
+  $('#viewport').scrollTo(0, 0);
+}
+function deleteBoard(id){
+  const gone = S.cards.filter(c => c.boardId === id || (c.type === 'board' && c.target === id));
+  gone.forEach(c => {
+    pending.delete(c.id); clearTimeout(timers.get(c.id)); DB.del('cards', c.id);
+    const u = urls.get(c.id); if (u){ URL.revokeObjectURL(u); urls.delete(c.id); }
+  });
+  S.cards = S.cards.filter(c => !gone.includes(c));
+  S.boards = S.boards.filter(b => b.id !== id); DB.del('boards', id);
+  S.cur = S.boards.length ? sortedBoards()[0].id : makeBoard('Untitled board').id;
+  openBoard(S.cur);
+}
+let armT;
+function disarmDelete(){ clearTimeout(armT); const b = $('#delBoard'); b.classList.remove('armed'); b.textContent = 'Delete board'; }
+
+/* ---------- drawer (phones) ---------- */
+function openDrawer(){ $('#side').classList.add('open'); $('#scrim').hidden = false; }
+function closeDrawer(){ $('#side').classList.remove('open'); $('#scrim').hidden = true; }
+
+/* ---------- backup and restore ---------- */
+const BACKUP_APP = 'muster-boards', CARD_TYPES = ['image', 'note', 'link', 'board'];
+function blobToDataUrl(b){
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(b); });
+}
+function dataUrlToBlob(u){
+  const i = u.indexOf(','); if (i < 0) return null;
+  const mime = (u.slice(5, i).split(';')[0]) || 'application/octet-stream';
+  const bin = atob(u.slice(i + 1)), arr = new Uint8Array(bin.length);
+  for (let k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
+  return new Blob([arr], { type: mime });
+}
+async function buildBackup(){
+  flushAll();
+  const cards = [];
+  for (const c of S.cards){
+    const o = Object.assign({}, c); delete o.blob;
+    if (c.blob instanceof Blob) o.image = await blobToDataUrl(c.blob);
+    cards.push(o);
+  }
+  return { app: BACKUP_APP, version: 1, exported: new Date().toISOString(), boards: S.boards, cards };
+}
+async function saveFile(name, text){
+  const blob = new Blob([text], { type: 'application/json' });
+  if (window.claude && typeof window.claude.use === 'function'){
+    let dl = null; try{ dl = await window.claude.use('downloads'); }catch(e){}
+    if (!dl) return 'unavailable';
+    try{ await dl.save({ filename: name, data: blob }); return 'saved'; }
+    catch(e){ return e && e.code === 'declined' ? 'declined' : 'unavailable'; }
+  }
+  const u = URL.createObjectURL(blob), a = h('a', { href: u, download: name });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 8000);
+  return 'saved';
+}
+async function doBackup(){
+  const btn = $('#backupBtn'); btn.disabled = true;
+  try{
+    const data = await buildBackup(), d = new Date(), p = n => String(n).padStart(2, '0');
+    const name = 'muster-boards-backup-' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '.json';
+    const r = await saveFile(name, JSON.stringify(data));
+    toast(r === 'saved' ? 'Backup saved: ' + data.boards.length + ' boards, ' + data.cards.length + ' cards.'
+      : r === 'declined' ? 'Backup cancelled.'
+      : 'Saving files is not available in this view. Open the page in a regular browser tab.');
+  }catch(e){ toast('The backup could not be created.'); }
+  btn.disabled = false;
+}
+function closeDialog(){ const w = $('.dlg-wrap'); if (w) w.remove(); }
+function askRestore(data){
+  closeDialog();
+  const nb = data.boards.length, nc = data.cards.length;
+  const when = typeof data.exported === 'string' ? ', saved ' + data.exported.slice(0, 10) : '';
+  const first = h('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: closeDialog });
+  const wrap = h('div', { class: 'dlg-wrap', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'dlgT' },
+    h('div', { class: 'dlg' },
+      h('h2', { id: 'dlgT', text: 'Restore backup' }),
+      h('p', { text: nb + (nb === 1 ? ' board' : ' boards') + ' and ' + nc + (nc === 1 ? ' card' : ' cards') + when + '.' }),
+      h('p', { class: 'dlg-note', text: 'Replace all deletes the boards that are here now. Add to existing keeps them and brings the backup in alongside. Boards that are already here from this backup are updated, not duplicated.' }),
+      h('div', { class: 'dlg-btns' }, first,
+        h('button', { class: 'btn', type: 'button', text: 'Add to existing', onclick: () => { closeDialog(); applyRestore(data, false); } }),
+        h('button', { class: 'btn danger', type: 'button', text: 'Replace all', onclick: () => { closeDialog(); applyRestore(data, true); } }))));
+  document.body.append(wrap); first.focus();
+}
+async function applyRestore(data, replace){
+  try{
+    flushAll();
+    if (replace){
+      await Promise.all([...S.cards.map(c => DB.del('cards', c.id)), ...S.boards.map(b => DB.del('boards', b.id))]);
+      urls.forEach(u => URL.revokeObjectURL(u)); urls.clear();
+      S.cards = []; S.boards = [];
+    }
+    const ids = new Set();
+    for (const b of data.boards){
+      const nb = { id: String(b.id), name: String(b.name || ''), t: Number(b.t) || Date.now() };
+      ids.add(nb.id);
+      const i = S.boards.findIndex(x => x.id === nb.id);
+      if (i >= 0) S.boards[i] = nb; else S.boards.push(nb);
+      await DB.put('boards', nb);
+    }
+    let n = 0;
+    for (const raw of data.cards){
+      const c = Object.assign({}, raw);
+      c.id = String(c.id); c.boardId = String(c.boardId);
+      if (!ids.has(c.boardId) || CARD_TYPES.indexOf(c.type) < 0) continue;
+      c.x = Number(c.x) || 0; c.y = Number(c.y) || 0; c.w = Math.max(170, Number(c.w) || 240);
+      if (c.h != null) c.h = Math.max(100, Number(c.h) || 160);
+      c.z = Number(c.z) || 1;
+      if (typeof c.image === 'string'){ try{ c.blob = dataUrlToBlob(c.image); }catch(e){} }
+      delete c.image;
+      const i = S.cards.findIndex(x => x.id === c.id);
+      if (i >= 0){ const u = urls.get(c.id); if (u){ URL.revokeObjectURL(u); urls.delete(c.id); } S.cards[i] = c; } else S.cards.push(c);
+      await DB.put('cards', c); n++;
+    }
+    S.z = Math.max(10, ...S.cards.map(c => c.z || 0));
+    if (!S.boards.length) S.cur = makeBoard('Untitled board').id;
+    else if (replace || !S.boards.some(b => b.id === S.cur)) S.cur = sortedBoards()[0].id;
+    openBoard(S.cur);
+    toast('Restored ' + ids.size + (ids.size === 1 ? ' board' : ' boards') + ' and ' + n + (n === 1 ? ' card.' : ' cards.'));
+  }catch(e){ toast('The backup could not be restored.'); }
+}
+async function onRestoreFile(e){
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  let data; try{ data = JSON.parse(await f.text()); }catch(err){ toast('That file is not a Muster backup.'); return; }
+  if (!data || data.app !== BACKUP_APP || !Array.isArray(data.boards) || !Array.isArray(data.cards)){ toast('That file is not a Muster backup.'); return; }
+  data.boards = data.boards.filter(b => b && b.id != null);
+  data.cards = data.cards.filter(c => c && c.id != null && c.boardId != null);
+  askRestore(data);
+}
+
+/* ---------- sample content ---------- */
+function makeSample(){
+  return new Promise(res => {
+    const c = document.createElement('canvas'); c.width = 640; c.height = 440; const g = c.getContext('2d');
+    const bg = g.createLinearGradient(0, 0, 640, 440); bg.addColorStop(0, '#3a4350'); bg.addColorStop(1, '#1f252d');
+    g.fillStyle = bg; g.fillRect(0, 0, 640, 440);
+    g.save(); g.translate(320, 220);
+    const p = g.createRadialGradient(-60, -70, 20, 0, 0, 200); p.addColorStop(0, '#4f78d6'); p.addColorStop(.55, '#2a4aa8'); p.addColorStop(1, '#16275e');
+    g.fillStyle = p; g.beginPath(); g.ellipse(0, 0, 210, 165, 0, 0, Math.PI * 2); g.fill();
+    g.lineWidth = 14; g.strokeStyle = '#c9a227'; g.stroke();
+    g.lineWidth = 3; g.strokeStyle = '#f1d77a'; g.beginPath(); g.ellipse(0, 0, 203, 158, 0, Math.PI * 1.05, Math.PI * 1.6); g.stroke();
+    g.fillStyle = '#e9e6dc'; g.beginPath(); g.arc(0, 0, 58, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#a3231a'; g.beginPath(); g.arc(0, 0, 32, 0, Math.PI * 2); g.fill();
+    g.restore();
+    g.fillStyle = '#8d949c'; g.fillRect(0, 404, 640, 36);
+    c.toBlob(b => res(b), 'image/png');
+  });
+}
+async function seed(){
+  const t = Date.now(), b1 = { id: uid(), name: 'Example: Ultramarines', t }, b2 = { id: uid(), name: 'Example: Painting techniques', t: t + 1 };
+  S.boards.push(b1, b2); DB.put('boards', b1); DB.put('boards', b2);
+  const blob = await makeSample();
+  const list = [
+    { type: 'image', boardId: b1.id, x: 60, y: 60, w: 340, blob, nw: 640, nh: 440, caption: 'Sample image. Press Pick colors, then click the armor to save a swatch. Paste your own reference to replace it.',
+      swatches: [{ hex: '#2a4aa8', name: 'Armor basecoat' }, { hex: '#c9a227', name: 'Gold trim' }, { hex: '#a3231a', name: 'Emblem red' }] },
+    { type: 'note', boardId: b1.id, x: 450, y: 70, w: 230, h: 170, color: 'yellow', text: 'Example note: armor blue, trim gold, emblem red. Check the helmet reference before starting.' },
+    { type: 'link', boardId: b1.id, x: 450, y: 270, w: 260, title: 'Example link: tutorial to follow', url: '', text: 'Paste a real address above.' },
+    { type: 'board', boardId: b1.id, x: 450, y: 450, w: 230, target: b2.id },
+    { type: 'note', boardId: b2.id, x: 60, y: 60, w: 250, h: 170, color: 'green', text: 'Example note: edge highlight is one thin line, one step lighter than the base, only on edges that catch light.' }
+  ];
+  list.forEach((c, i) => { c.id = uid(); c.z = i + 1; S.cards.push(c); DB.put('cards', c); });
+  S.z = 10; S.cur = b1.id; DB.put('meta', { k: 'cur', v: b1.id }); DB.put('meta', { k: 'seeded', v: 1 });
+}
+
+/* ---------- events ---------- */
+function wire(){
+  $('#newBoard').addEventListener('click', () => { const b = makeBoard('Untitled board'); openBoard(b.id); const t = $('#title'); t.focus(); t.select(); });
+  $('#backupBtn').addEventListener('click', doBackup);
+  $('#restoreIn').addEventListener('change', onRestoreFile);
+  $('#menuBtn').addEventListener('click', openDrawer);
+  $('#scrim').addEventListener('click', closeDrawer);
+  $('#zin').addEventListener('click', () => setZoom(scale() * 1.25));
+  $('#zout').addEventListener('click', () => setZoom(scale() / 1.25));
+  $('#zval').addEventListener('click', () => setZoom(1));
+  $('#title').addEventListener('input', e => { const b = curBoard(); if (!b) return; b.name = e.target.value; saveBoard(b); renderSide(); renderRefs(); });
+  $('#addNote').addEventListener('click', () => addNote());
+  $('#addLink').addEventListener('click', () => addLink());
+  $('#fileIn').addEventListener('change', async e => { const fs = [...e.target.files]; e.target.value = ''; for (const f of fs) await addImage(f); });
+  $('#delBoard').addEventListener('click', () => {
+    const b = $('#delBoard');
+    if (!b.classList.contains('armed')){
+      const n = cardsOf(S.cur).length; b.classList.add('armed');
+      b.textContent = n ? 'Delete board and ' + n + (n === 1 ? ' card?' : ' cards?') : 'Delete this board?';
+      armT = setTimeout(disarmDelete, 3500); return;
+    }
+    disarmDelete(); deleteBoard(S.cur);
+  });
+  $('#addBoard').addEventListener('click', e => {
+    e.stopPropagation(); const pop = $('#pop');
+    if (!pop.hidden){ pop.hidden = true; return; }
+    pop.textContent = '';
+    pop.append(h('div', { class: 'pop-h', text: 'Link to which board?' }));
+    sortedBoards().filter(b => b.id !== S.cur).forEach(b =>
+      pop.append(h('button', { class: 'pop-i', type: 'button', text: b.name || 'Untitled board', onclick: () => { pop.hidden = true; addBoardLink(b.id); } })));
+    pop.append(h('button', { class: 'pop-i new', type: 'button', text: 'New board…', onclick: () => { pop.hidden = true; addBoardLink(makeBoard('Untitled board').id); } }));
+    pop.hidden = false;
+  });
+  document.addEventListener('click', e => { if (!e.target.closest('.popwrap')) $('#pop').hidden = true; });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    $('#pop').hidden = true; closeDrawer(); closeDialog();
+    document.querySelectorAll('.card.picking').forEach(x => { if (x._setPick) x._setPick(false); });
+  });
+
+  document.addEventListener('paste', e => {
+    const dt = e.clipboardData; if (!dt) return;
+    const files = [...(dt.items || [])].filter(i => i.kind === 'file' && i.type.startsWith('image/')).map(i => i.getAsFile()).filter(Boolean);
+    if (files.length){ e.preventDefault(); files.forEach(f => addImage(f)); return; }
+    const tg = e.target;
+    if (tg && (tg.tagName === 'TEXTAREA' || tg.tagName === 'INPUT')) return;
+    const text = (dt.getData('text/plain') || '').trim(); if (!text) return;
+    e.preventDefault();
+    if (/^https?:\/\/\S+$/i.test(text)) addLink(text); else addNote(text);
+  });
+  const vp = $('#viewport');
+  const dropPos = e => { const r = vp.getBoundingClientRect(), sc = scale(); return { x: (e.clientX - r.left + vp.scrollLeft) / sc, y: (e.clientY - r.top + vp.scrollTop) / sc }; };
+  vp.addEventListener('wheel', e => {
+    e.preventDefault();
+    let dy = e.deltaY; if (e.deltaMode === 1) dy *= 16; else if (e.deltaMode === 2) dy *= 400;
+    setZoom(scale() * Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0015)), e.clientX, e.clientY);
+  }, { passive: false });
+  vp.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch' || e.button !== 0) return;
+    if (e.target !== vp && e.target !== $('#world') && e.target !== $('#stage')) return;
+    const r = vp.getBoundingClientRect();
+    if (e.clientX - r.left >= vp.clientWidth || e.clientY - r.top >= vp.clientHeight) return;
+    e.preventDefault();
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    const sx = e.clientX, sy = e.clientY, ox = vp.scrollLeft, oy = vp.scrollTop;
+    vp.setPointerCapture(e.pointerId); vp.classList.add('panning');
+    const mv = ev => { vp.scrollLeft = ox - (ev.clientX - sx); vp.scrollTop = oy - (ev.clientY - sy); };
+    const up = () => {
+      vp.removeEventListener('pointermove', mv); vp.removeEventListener('pointerup', up); vp.removeEventListener('pointercancel', up);
+      vp.classList.remove('panning');
+    };
+    vp.addEventListener('pointermove', mv); vp.addEventListener('pointerup', up); vp.addEventListener('pointercancel', up);
+  });
+  vp.addEventListener('dragover', e => e.preventDefault());
+  vp.addEventListener('drop', e => {
+    e.preventDefault();
+    const dt = e.dataTransfer; if (!dt) return;
+    const files = [...(dt.files || [])].filter(f => f.type.startsWith('image/')), pos = dropPos(e);
+    if (files.length){ files.forEach((f, i) => addImage(f, { x: pos.x + i * 30, y: pos.y + i * 30 })); return; }
+    const uri = (dt.getData('text/uri-list') || dt.getData('text/plain') || '').trim().split('\n')[0];
+    if (safeUrl(uri) && /^https?:/i.test(uri)) addLink(uri, pos);
+  });
+}
+
+async function init(){
+  S.persist = await DB.open();
+  let seeded = false;
+  if (S.persist){
+    try{
+      S.boards = await DB.all('boards'); S.cards = await DB.all('cards');
+      const cur = await DB.tx('meta', 'readonly', st => st.get('cur')), sd = await DB.tx('meta', 'readonly', st => st.get('seeded'));
+      if (cur && S.boards.some(b => b.id === cur.v)) S.cur = cur.v;
+      seeded = !!sd;
+    }catch(e){ S.persist = false; }
+  }
+  if (!S.persist) warn(true);
+  if (!S.boards.length && !seeded) await seed();
+  if (!S.boards.length) S.cur = makeBoard('Untitled board').id;
+  if (!S.cur || !S.boards.some(b => b.id === S.cur)) S.cur = sortedBoards()[0].id;
+  S.z = Math.max(10, ...S.cards.map(c => c.z || 0));
+  wire();
+  openBoard(S.cur);
+}
+init();
+})();
+</script>
+</body>
+</html>
