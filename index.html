@@ -128,6 +128,17 @@ button,input,textarea{font-family:inherit}
 .card.picking{outline:2px solid var(--accent);outline-offset:2px}
 .grip{display:flex;align-items:center;gap:2px;min-height:32px;padding:3px 4px 3px 10px;cursor:grab;touch-action:none;user-select:none}
 .grip .kind{flex:1;font:600 11px var(--font-body);letter-spacing:.1em;text-transform:uppercase;opacity:.75}
+.grip .kind.nameable{min-width:0;display:flex;opacity:1}
+.cname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:text;border-radius:3px;padding:4px 0;opacity:.75}
+.cname:hover{text-decoration:underline dotted;text-underline-offset:3px;opacity:1}
+.cname:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.cname.named{font-size:13px;letter-spacing:0;text-transform:none;opacity:1}
+.cname-in{flex:1;min-width:0;width:100%;border:0;border-bottom:1px solid var(--card-line);background:transparent;color:inherit;font:600 13px var(--font-body);letter-spacing:0;padding:3px 2px;user-select:text;-webkit-user-select:text}
+.cname-in:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:3px;border-bottom-color:transparent}
+@media (pointer:coarse){.cname-in{font-size:16px}}
+.grip.naming .ibtn{display:none}
+.card.image{container-type:inline-size}
+@container (max-width:259px){.card.image .grip{flex-wrap:wrap}.card.image .grip .kind.nameable{flex-basis:100%}}
 .ibtn{border:0;background:transparent;color:inherit;cursor:pointer;border-radius:4px;padding:4px 7px;min-height:26px;font:600 11px var(--font-body);letter-spacing:.04em;text-decoration:none;display:inline-flex;align-items:center}
 .ibtn:hover{background:rgba(127,127,127,.22)}
 .ibtn[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
@@ -457,15 +468,57 @@ function buildCard(c){
   return buildBoardLink(c);
 }
 
+// The card's label in the grip: click it to type a name. Dragging from it still moves the card.
+function nameField(grip, c, fallback, onChange){
+  const label = h('span', { class: 'cname', role: 'button', tabindex: '0' });
+  const box = h('span', { class: 'kind nameable' }, label);
+  let down = null;
+  const show = () => {
+    label.textContent = c.name || fallback;
+    label.classList.toggle('named', !!c.name);
+    label.title = c.name ? c.name + ' (click to rename)' : 'Click to name';
+    label.setAttribute('aria-label', c.name ? 'Rename ' + c.name : 'Name this ' + fallback.toLowerCase());
+    onChange();
+  };
+  const edit = () => {
+    const input = h('input', { class: 'cname-in', type: 'text', maxlength: '80', placeholder: fallback + ' name', 'aria-label': fallback + ' name' });
+    const before = c.name || ''; let open = true;
+    const close = refocus => {
+      if (!open) return; open = false;
+      const name = input.value.trim();
+      if (name !== (c.name || '')){ c.name = name; saveCard(c, 0); }
+      grip.classList.remove('naming'); input.replaceWith(label); show();
+      if (refocus) label.focus();
+    };
+    input.value = before;
+    input.addEventListener('input', () => { c.name = input.value.trim(); saveCard(c); });
+    input.addEventListener('blur', () => close(false));
+    input.addEventListener('keydown', e => {
+      if (e.isComposing) return;
+      if (e.key === 'Enter'){ e.preventDefault(); close(true); }
+      else if (e.key === 'Escape'){ e.preventDefault(); e.stopPropagation(); input.value = before; close(true); }
+    });
+    grip.classList.add('naming'); label.replaceWith(input); input.focus(); input.select();
+  };
+  // Dragging captures the pointer, so the click lands on the grip; remember where the press began.
+  grip.addEventListener('pointerdown', e => { down = e.target === label ? { x: e.clientX, y: e.clientY } : null; });
+  grip.addEventListener('click', e => {
+    const d = down; down = null;
+    if (d && Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) <= 5) edit();
+  });
+  label.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); edit(); } });
+  grip.prepend(box); show();
+}
 function buildImage(c){
   c.swatches = c.swatches || [];
   const el = baseEl(c);
   const pickBtn = h('button', { class: 'ibtn', type: 'button', 'aria-pressed': 'false', title: 'Turn on, then click the image to save a color', text: 'Pick colors' });
   const sugBtn = h('button', { class: 'ibtn', type: 'button', title: 'Add the most common colors from this image', text: 'Suggest' });
-  const grip = h('div', { class: 'grip' }, h('span', { class: 'kind', text: 'Image' }), pickBtn, sugBtn, delBtn(c));
+  const grip = h('div', { class: 'grip' }, pickBtn, sugBtn, delBtn(c));
   gripDrag(grip, c, el);
   const hint = h('div', { class: 'pickhint', text: 'Click the image to save the color under the cursor.' });
   const img = h('img', { alt: 'Reference image', draggable: 'false' });
+  nameField(grip, c, 'Image', () => { img.alt = c.name || 'Reference image'; });
   if (c.blob instanceof Blob) img.src = imgUrl(c);
   img.addEventListener('load', updateWorld);
   const loupe = h('div', { class: 'loupe', hidden: true }, h('span', { text: '#000000' }));
