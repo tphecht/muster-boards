@@ -138,7 +138,7 @@ button,input,textarea{font-family:inherit}
 @media (pointer:coarse){.cname-in{font-size:16px}}
 .grip.naming .ibtn{display:none}
 .card.image{container-type:inline-size}
-@container (max-width:259px){.card.image .grip{flex-wrap:wrap}.card.image .grip .kind.nameable{flex-basis:calc(100% - 40px)}.card.image .grip .ibtn:not(.x){order:1}}
+@container (max-width:319px){.card.image .grip{flex-wrap:wrap}.card.image .grip .kind.nameable{flex-basis:calc(100% - 40px)}.card.image .grip .ibtn:not(.x){order:1}}
 .ibtn{border:0;background:transparent;color:inherit;cursor:pointer;border-radius:4px;padding:4px 7px;min-height:26px;font:600 11px var(--font-body);letter-spacing:.04em;text-decoration:none;display:inline-flex;align-items:center}
 .ibtn:hover{background:rgba(127,127,127,.22)}
 .ibtn[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
@@ -150,6 +150,18 @@ button,input,textarea{font-family:inherit}
 .imgwrap{position:relative;line-height:0;touch-action:none;cursor:grab;background:rgba(127,127,127,.12)}
 .card.picking .imgwrap{cursor:crosshair}
 .imgwrap img{display:block;width:100%;height:auto;pointer-events:none;user-select:none;-webkit-user-drag:none}
+.imgclip{position:relative;overflow:hidden}
+.imgclip.cropped img{position:absolute;max-width:none}
+.card.cropping{outline:2px solid var(--accent);outline-offset:2px}
+.card.cropping .imgwrap{cursor:default}
+.card.cropping .grip .ibtn:not(.cropbtn),.card:not(.cropping) .grip .cropbtn{display:none}
+.grip .cropbtn.go{background:var(--accent);color:var(--accent-ink)}
+.cropper{position:absolute;inset:0;overflow:hidden;touch-action:none}
+.cropbox{position:absolute;box-shadow:0 0 0 9999px rgba(0,0,0,.55);outline:2px solid #fff;outline-offset:-2px;cursor:move;touch-action:none}
+.cropbox:focus-visible{outline:3px solid var(--accent);outline-offset:-3px}
+.ch{position:absolute;width:26px;height:26px;touch-action:none}
+.ch::after{content:"";position:absolute;width:12px;height:12px;left:var(--x);top:var(--y);transform:translate(calc(var(--x) * -1),calc(var(--y) * -1));background:#fff;border:1px solid #111;border-radius:2px}
+@media (pointer:coarse){.ch{width:32px;height:32px}.ch::after{width:16px;height:16px}}
 .loupe{position:absolute;width:56px;height:56px;border-radius:50%;border:3px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.55),0 6px 14px rgba(0,0,0,.45);pointer-events:none;transform:translate(-50%,-135%);z-index:5}
 .loupe span{position:absolute;top:calc(100% + 5px);left:50%;transform:translateX(-50%);font:500 11px/1.2 var(--font-mono);background:#111;color:#fff;padding:2px 5px;border-radius:4px;white-space:nowrap}
 
@@ -468,6 +480,11 @@ function buildCard(c){
   return buildBoardLink(c);
 }
 
+function cropOf(c){
+  const k = c.crop; if (!k) return null;
+  const ok = [k.x, k.y, k.w, k.h].every(Number.isFinite) && k.x >= 0 && k.y >= 0 && k.w > 0 && k.h > 0 && k.x + k.w <= 1.001 && k.y + k.h <= 1.001;
+  return ok ? k : null;
+}
 // The card's label in the grip: click it to type a name. Dragging from it still moves the card.
 function nameField(grip, c, fallback, onChange){
   const label = h('span', { class: 'cname', role: 'button', tabindex: '0' });
@@ -514,15 +531,20 @@ function buildImage(c){
   const el = baseEl(c);
   const pickBtn = h('button', { class: 'ibtn', type: 'button', 'aria-pressed': 'false', title: 'Turn on, then click the image to save a color', text: 'Pick colors' });
   const sugBtn = h('button', { class: 'ibtn', type: 'button', title: 'Add the most common colors from this image', text: 'Suggest' });
-  const grip = h('div', { class: 'grip' }, pickBtn, sugBtn, delBtn(c));
+  const cropBtn = h('button', { class: 'ibtn', type: 'button', title: 'Crop or zoom in. Saved colors stay, and you can undo it any time.', text: 'Crop', onclick: () => startCrop() });
+  const cropDone = h('button', { class: 'ibtn cropbtn go', type: 'button', text: 'Done', onclick: () => endCrop(true) });
+  const cropAll = h('button', { class: 'ibtn cropbtn', type: 'button', title: 'Go back to the whole photo', text: 'Whole photo', onclick: () => { box = { x: 0, y: 0, w: 1, h: 1 }; drawBox(); } });
+  const cropCancel = h('button', { class: 'ibtn cropbtn', type: 'button', text: 'Cancel', onclick: () => endCrop(false) });
+  const grip = h('div', { class: 'grip' }, pickBtn, cropBtn, sugBtn, cropDone, cropAll, cropCancel, delBtn(c));
   gripDrag(grip, c, el);
   const hint = h('div', { class: 'pickhint', text: 'Click the image to save the color under the cursor.' });
   const img = h('img', { alt: 'Reference image', draggable: 'false' });
   nameField(grip, c, 'Image', () => { img.alt = c.name || 'Reference image'; });
   if (c.blob instanceof Blob) img.src = imgUrl(c);
-  img.addEventListener('load', updateWorld);
+  img.addEventListener('load', () => { ctx = null; showCrop(); updateWorld(); });
   const loupe = h('div', { class: 'loupe', hidden: true }, h('span', { text: '#000000' }));
-  const wrap = h('div', { class: 'imgwrap' }, img, loupe);
+  const clip = h('div', { class: 'imgclip' }, img);
+  const wrap = h('div', { class: 'imgwrap' }, clip, loupe);
   const cap = h('textarea', { class: 'fld caption', rows: '2', placeholder: 'Notes: which parts to copy, which paints to try…', 'aria-label': 'Image notes' });
   cap.value = c.caption || '';
   cap.addEventListener('input', () => { c.caption = cap.value; autosize(cap); saveCard(c); });
@@ -552,8 +574,9 @@ function buildImage(c){
     if (ctx) return true;
     if (!img.naturalWidth) return false;
     try{
-      cnv = document.createElement('canvas'); cnv.width = img.naturalWidth; cnv.height = img.naturalHeight;
-      ctx = cnv.getContext('2d', { willReadFrequently: true }); ctx.drawImage(img, 0, 0); return true;
+      const k = cropOf(c) || { x: 0, y: 0, w: 1, h: 1 }, W = img.naturalWidth, H = img.naturalHeight;
+      cnv = document.createElement('canvas'); cnv.width = Math.max(1, Math.round(k.w * W)); cnv.height = Math.max(1, Math.round(k.h * H));
+      ctx = cnv.getContext('2d', { willReadFrequently: true }); ctx.drawImage(img, -Math.round(k.x * W), -Math.round(k.y * H)); return true;
     }catch(e){ ctx = null; return false; }
   }
   function at(ev){
@@ -583,10 +606,71 @@ function buildImage(c){
     pickBtn.setAttribute('aria-pressed', String(on)); pickBtn.textContent = on ? 'Done picking' : 'Pick colors';
     if (!on) loupe.hidden = true;
   }
+  // Cropping only stores the visible part (c.crop, as fractions of the photo). The photo itself is never changed.
+  let cropper = null, boxEl = null, box = null;
+  function showCrop(){
+    const k = cropper ? null : cropOf(c), on = !!(k && img.naturalWidth);
+    clip.classList.toggle('cropped', on);
+    clip.style.aspectRatio = on ? (k.w * img.naturalWidth) + ' / ' + (k.h * img.naturalHeight) : '';
+    img.style.width = on ? 100 / k.w + '%' : ''; img.style.height = on ? 100 / k.h + '%' : '';
+    img.style.left = on ? -k.x / k.w * 100 + '%' : ''; img.style.top = on ? -k.y / k.h * 100 + '%' : '';
+  }
+  function drawBox(){
+    boxEl.style.left = box.x * 100 + '%'; boxEl.style.top = box.y * 100 + '%';
+    boxEl.style.width = box.w * 100 + '%'; boxEl.style.height = box.h * 100 + '%';
+  }
+  // dir says which edges move: n, s, e, w, or '' to move the whole box
+  function moveBox(b, dir, dx, dy){
+    const mw = Math.min(1, 64 / wrap.offsetWidth), mh = Math.min(1, 64 / wrap.offsetHeight);
+    const lim = (v, lo, hi) => Math.max(lo, Math.min(Math.max(lo, hi), v));
+    let l = b.x, t = b.y, rt = b.x + b.w, bt = b.y + b.h;
+    if (!dir){ l = lim(l + dx, 0, 1 - b.w); t = lim(t + dy, 0, 1 - b.h); rt = l + b.w; bt = t + b.h; }
+    if (dir.includes('w')) l = lim(l + dx, 0, rt - mw);
+    if (dir.includes('e')) rt = lim(rt + dx, Math.min(1, l + mw), 1);
+    if (dir.includes('n')) t = lim(t + dy, 0, bt - mh);
+    if (dir.includes('s')) bt = lim(bt + dy, Math.min(1, t + mh), 1);
+    box = { x: l, y: t, w: rt - l, h: bt - t }; drawBox();
+  }
+  function startCrop(){
+    if (!img.naturalWidth){ toast('The image is still loading. Try again in a moment.'); return; }
+    document.querySelectorAll('.card.cropping').forEach(x => { if (x._cancelCrop) x._cancelCrop(); });
+    setPick(false);
+    box = cropOf(c) || { x: 0, y: 0, w: 1, h: 1 };
+    boxEl = h('div', { class: 'cropbox', tabindex: '0', role: 'group', 'aria-label': 'Crop area. Arrow keys move it, Shift and arrow keys resize it, Enter saves.' },
+      [['nw', 0, 0], ['n', 50, 0], ['ne', 100, 0], ['e', 100, 50], ['se', 100, 100], ['s', 50, 100], ['sw', 0, 100], ['w', 0, 50]].map(([d, x, y]) => {
+        const k = h('div', { class: 'ch', 'data-d': d }); k.style.cssText = '--x:' + x + '%;--y:' + y + '%;left:' + x + '%;top:' + y + '%;transform:translate(-' + x + '%,-' + y + '%);cursor:' + d + '-resize'; return k;
+      }));
+    cropper = h('div', { class: 'cropper' }, boxEl);
+    boxEl.addEventListener('pointerdown', e => {
+      if (e.button) return;
+      e.preventDefault(); boxEl.focus({ preventScroll: true }); boxEl.setPointerCapture(e.pointerId);
+      const dir = e.target.dataset.d || '', from = box, r = wrap.getBoundingClientRect(), sx = e.clientX, sy = e.clientY;
+      const mv = ev => moveBox(from, dir, (ev.clientX - sx) / r.width, (ev.clientY - sy) / r.height);
+      const up = () => { boxEl.removeEventListener('pointermove', mv); boxEl.removeEventListener('pointerup', up); boxEl.removeEventListener('pointercancel', up); };
+      boxEl.addEventListener('pointermove', mv); boxEl.addEventListener('pointerup', up); boxEl.addEventListener('pointercancel', up);
+    });
+    boxEl.addEventListener('keydown', e => {
+      if (e.key === 'Enter'){ e.preventDefault(); endCrop(true); return; }
+      const d = { ArrowLeft: [-.02, 0], ArrowRight: [.02, 0], ArrowUp: [0, -.02], ArrowDown: [0, .02] }[e.key];
+      if (d){ e.preventDefault(); moveBox(box, e.shiftKey ? 'se' : '', d[0], d[1]); }
+    });
+    wrap.append(cropper); el.classList.add('cropping'); showCrop(); drawBox(); updateWorld(); boxEl.focus({ preventScroll: true });
+  }
+  function endCrop(save){
+    if (!cropper) return;
+    cropper.remove(); cropper = null; el.classList.remove('cropping');
+    if (save){
+      if (box.w > .995 && box.h > .995) delete c.crop; else c.crop = box;
+      ctx = null; saveCard(c, 0);
+    }
+    showCrop(); updateWorld();
+  }
+  el._cancelCrop = () => endCrop(false);
   el._setPick = setPick;
   pickBtn.addEventListener('click', () => setPick(!picking));
 
   wrap.addEventListener('pointerdown', e => {
+    if (cropper) return;
     if (!picking){ startDrag(e, c, el, wrap); return; }
     e.preventDefault(); down = true; wrap.setPointerCapture(e.pointerId); showLoupe(at(e));
   });
@@ -1170,6 +1254,7 @@ function wire(){
     if (e.key !== 'Escape') return;
     $('#pop').hidden = true; closeDrawer(); closeDialog();
     document.querySelectorAll('.card.picking').forEach(x => { if (x._setPick) x._setPick(false); });
+    document.querySelectorAll('.card.cropping').forEach(x => { if (x._cancelCrop) x._cancelCrop(); });
   });
 
   document.addEventListener('paste', e => {
