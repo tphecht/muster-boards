@@ -138,7 +138,7 @@ button,input,textarea{font-family:inherit}
 @media (pointer:coarse){.cname-in{font-size:16px}}
 .grip.naming .ibtn{display:none}
 .card.image{container-type:inline-size}
-@container (max-width:259px){.card.image .grip{flex-wrap:wrap}.card.image .grip .kind.nameable{flex-basis:100%}}
+@container (max-width:259px){.card.image .grip{flex-wrap:wrap}.card.image .grip .kind.nameable{flex-basis:calc(100% - 40px)}.card.image .grip .ibtn:not(.x){order:1}}
 .ibtn{border:0;background:transparent;color:inherit;cursor:pointer;border-radius:4px;padding:4px 7px;min-height:26px;font:600 11px var(--font-body);letter-spacing:.04em;text-decoration:none;display:inline-flex;align-items:center}
 .ibtn:hover{background:rgba(127,127,127,.22)}
 .ibtn[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
