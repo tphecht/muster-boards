@@ -170,7 +170,17 @@ button,input,textarea{font-family:inherit}
 textarea.fld{resize:none;display:block}
 .caption{border:0;border-top:1px solid var(--card-line);padding:9px 10px;font:400 14px/1.4 var(--font-body);min-height:58px}
 .sws{display:flex;flex-direction:column}
-.sw{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 10px;border-top:1px solid var(--card-line)}
+.sw{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 2px;border-top:1px solid var(--card-line);background:var(--card)}
+.sw{user-select:none;-webkit-user-select:none}
+.pname{user-select:text;-webkit-user-select:text}
+.sws.sorting .sw{transition:transform .12s}
+.sws.sorting .sw.lift{transition:none;position:relative;z-index:2;box-shadow:0 4px 14px rgba(0,0,0,.35);cursor:grabbing}
+.sws.sorting .sw.lift *{cursor:grabbing}
+.swgrip{flex:none;width:18px;height:30px;margin-right:-6px;padding:0;border:0;border-radius:4px;background:radial-gradient(circle,currentColor 1.2px,transparent 1.6px) center/6px 6px content-box;padding:6px 3px;color:inherit;opacity:.45;cursor:grab}
+.swgrip:hover,.swgrip:focus-visible{opacity:1}
+.swgrip,.chip,.hex{touch-action:none}
+@media (pointer:coarse){.swgrip{width:26px;padding:6px 7px}}
+@media (prefers-reduced-motion:reduce){.sws.sorting .sw{transition:none}}
 .chip{width:30px;height:30px;border-radius:6px;border:1px solid rgba(0,0,0,.35);cursor:pointer;flex:none;padding:0}
 .hex{font:500 12px var(--font-mono);cursor:pointer;background:none;border:0;color:inherit;padding:3px 4px;border-radius:4px;flex:none}
 .hex:hover{background:rgba(127,127,127,.2)}
@@ -559,8 +569,46 @@ function buildImage(c){
       nm.value = s.name || '';
       nm.addEventListener('input', () => { s.name = nm.value; saveCard(c); });
       const rm = h('button', { class: 'ibtn x', type: 'button', 'aria-label': 'Remove ' + s.hex, text: '×', onclick: () => { c.swatches.splice(i, 1); saveCard(c, 0); renderSw(); updateWorld(); } });
-      sws.append(h('div', { class: 'sw' }, chip, hex, nm, rm));
+      const mv = h('button', { class: 'swgrip', type: 'button', title: 'Drag to reorder', 'aria-label': 'Move ' + (s.name || s.hex) + '. Use the up and down arrow keys.' });
+      mv.addEventListener('keydown', e => {
+        const to = i + (e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0);
+        if (to === i) return;
+        e.preventDefault(); if (to < 0 || to >= c.swatches.length) return;
+        moveSw(i, to); sws.children[to].querySelector('.swgrip').focus();
+      });
+      const row = h('div', { class: 'sw' }, mv, chip, hex, nm, rm);
+      row.addEventListener('pointerdown', e => { if (!e.button && !e.target.closest('.pname,.x')) sortSw(e, row, i); });
+      row.addEventListener('dragstart', e => { if (!e.target.closest || !e.target.closest('.pname')) e.preventDefault(); });
+      sws.append(row);
     });
+  }
+  function moveSw(from, to){
+    if (from !== to){ c.swatches.splice(to, 0, c.swatches.splice(from, 1)[0]); saveCard(c, 0); }
+    renderSw();
+  }
+  // Drag a color up or down the list. A press that does not move is still a normal click.
+  function sortSw(e, row, from){
+    const rows = [...sws.children], tops = rows.map(x => x.offsetTop), sy = e.clientY, id = e.pointerId;
+    const H = row.offsetHeight, last = rows.length - 1; let on = false, to = from;
+    const move = ev => {
+      if (ev.pointerId !== id) return;
+      let dy = (ev.clientY - sy) / scale();
+      if (!on){ if (Math.abs(ev.clientY - sy) < 5) return; on = true; getSelection().removeAllRanges(); sws.classList.add('sorting'); row.classList.add('lift'); }
+      ev.preventDefault();
+      dy = Math.max(tops[0] - tops[from], Math.min(tops[last] - tops[from], dy));
+      to = Math.max(0, Math.min(last, from + Math.round(dy / H)));
+      rows.forEach((x, k) => {
+        const shift = k === from ? dy : k > from && k <= to ? -H : k < from && k >= to ? H : 0;
+        x.style.transform = shift ? 'translateY(' + shift + 'px)' : '';
+      });
+    };
+    const end = ev => {
+      if (ev.pointerId !== id) return;
+      removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+      if (!on) return;
+      sws.classList.remove('sorting'); moveSw(from, ev.type === 'pointerup' ? to : from);
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
   }
   function addSw(hex){
     if (c.swatches.length >= 12){ toast('Up to 12 colors per image.'); return false; }
