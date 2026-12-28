@@ -169,23 +169,26 @@ button,input,textarea{font-family:inherit}
 .fld:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:3px;border-bottom-color:transparent}
 textarea.fld{resize:none;display:block}
 .caption{border:0;border-top:1px solid var(--card-line);padding:9px 10px;font:400 14px/1.4 var(--font-body);min-height:58px}
-.sws{display:flex;flex-direction:column}
-.sw{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 2px;border-top:1px solid var(--card-line);background:var(--card)}
-.sw{user-select:none;-webkit-user-select:none}
-.pname{user-select:text;-webkit-user-select:text}
-.sws.sorting .sw{transition:transform .12s}
-.sws.sorting .sw.lift{transition:none;position:relative;z-index:2;box-shadow:0 4px 14px rgba(0,0,0,.35);cursor:grabbing}
-.sws.sorting .sw.lift *{cursor:grabbing}
-.swgrip{flex:none;width:18px;height:30px;margin-right:-6px;padding:0;border:0;border-radius:4px;background:radial-gradient(circle,currentColor 1.2px,transparent 1.6px) center/6px 6px content-box;padding:6px 3px;color:inherit;opacity:.45;cursor:grab}
-.swgrip:hover,.swgrip:focus-visible{opacity:1}
-.swgrip,.chip,.hex{touch-action:none}
-@media (pointer:coarse){.swgrip{width:26px;padding:6px 7px}}
-@media (prefers-reduced-motion:reduce){.sws.sorting .sw{transition:none}}
-.chip{width:30px;height:30px;border-radius:6px;border:1px solid rgba(0,0,0,.35);cursor:pointer;flex:none;padding:0}
-.hex{font:500 12px var(--font-mono);cursor:pointer;background:none;border:0;color:inherit;padding:3px 4px;border-radius:4px;flex:none}
+/* Colors sit side by side under the image, each an equal share of its width */
+.sws{display:grid;border-top:1px solid var(--card-line)}
+.sws:empty{display:none}
+.tile{container-type:inline-size;position:relative;min-width:0;height:52px;padding:0;border:0;border-radius:0;cursor:pointer;touch-action:none;user-select:none;-webkit-user-select:none}
+.tile span{display:block;padding:0 2px;text-align:center;pointer-events:none}
+.tile .thex{font:600 clamp(6px,20cqi,13px)/1.3 var(--font-mono);white-space:nowrap}
+.tile .tname{font:500 11px/1.15 var(--font-body);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+@container (max-width:56px){.tile .thex{padding:0}.tile .tname{font-size:9px}}
+.tile:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;z-index:1}
+.tile[aria-expanded="true"]{box-shadow:inset 0 0 0 3px var(--card),inset 0 0 0 5px var(--accent)}
+.sws.sorting .tile{transition:transform .12s}
+.sws.sorting .tile.lift{transition:none;z-index:2;box-shadow:0 4px 14px rgba(0,0,0,.45);cursor:grabbing}
+@media (prefers-reduced-motion:reduce){.sws.sorting .tile{transition:none}}
+.sw{display:flex;align-items:center;gap:6px;padding:6px 6px 6px 8px;border-top:1px solid var(--card-line)}
+.sw[hidden]{display:none}
+.hex{font:500 12px var(--font-mono);cursor:pointer;background:none;border:0;color:inherit;padding:5px 4px;border-radius:4px;flex:none}
 .hex:hover{background:rgba(127,127,127,.2)}
 .pname{flex:1;min-width:0;border:0;border-bottom:1px dashed var(--card-line);background:transparent;color:inherit;font:400 13px var(--font-body);padding:4px 2px}
 .pname:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:3px;border-bottom-color:transparent}
+@media (pointer:coarse){.pname{font-size:16px}}
 
 .card.note{background:var(--nb,var(--n-yellow));color:var(--n-ink);border-color:var(--card-line)}
 .card.note[data-color="yellow"]{--nb:var(--n-yellow)}
@@ -559,47 +562,71 @@ function buildImage(c){
   cap.addEventListener('input', () => { c.caption = cap.value; autosize(cap); saveCard(c); });
   const sws = h('div', { class: 'sws' });
 
+  const detail = h('div', { class: 'sw', hidden: true });
+  let sel = null; // the color whose name is being edited
+
+  function inkOn(hex){
+    const [r, g, b] = [1, 3, 5].map(k => { const v = parseInt(hex.slice(k, k + 2), 16) / 255; return v <= .04045 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); });
+    return .2126 * r + .7152 * g + .0722 * b > .179 ? '#000' : '#fff';
+  }
   function renderSw(){
     sws.textContent = '';
+    const n = c.swatches.length;
+    sws.style.gridTemplateColumns = 'repeat(' + (n > 8 ? Math.ceil(n / 2) : Math.max(1, n)) + ',minmax(0,1fr))';
     c.swatches.forEach((s, i) => {
-      const chip = h('button', { class: 'chip', type: 'button', title: 'Copy ' + s.hex, 'aria-label': 'Copy ' + s.hex, onclick: () => copy(s.hex) });
-      chip.style.background = s.hex;
-      const hex = h('button', { class: 'hex', type: 'button', text: s.hex.toUpperCase(), onclick: () => copy(s.hex) });
-      const nm = h('input', { class: 'pname', type: 'text', maxlength: '60', placeholder: 'Paint name', 'aria-label': 'Paint name for ' + s.hex });
-      nm.value = s.name || '';
-      nm.addEventListener('input', () => { s.name = nm.value; saveCard(c); });
-      const rm = h('button', { class: 'ibtn x', type: 'button', 'aria-label': 'Remove ' + s.hex, text: '×', onclick: () => { c.swatches.splice(i, 1); saveCard(c, 0); renderSw(); updateWorld(); } });
-      const mv = h('button', { class: 'swgrip', type: 'button', title: 'Drag to reorder', 'aria-label': 'Move ' + (s.name || s.hex) + '. Use the up and down arrow keys.' });
-      mv.addEventListener('keydown', e => {
-        const to = i + (e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0);
+      const hex = s.hex.toUpperCase();
+      const t = h('button', { class: 'tile', type: 'button', 'aria-expanded': String(sel === s), title: (s.name ? s.name + ' ' : '') + hex + ' (click to name, drag to reorder)', 'aria-label': (s.name ? s.name + ', ' : '') + hex + '. Left and right arrow keys move it.' },
+        h('span', { class: 'thex', text: hex }), h('span', { class: 'tname', text: s.name || '' }));
+      t.style.background = s.hex; t.style.color = inkOn(s.hex);
+      t.addEventListener('click', () => openSw(sel === s ? null : s));
+      t.addEventListener('keydown', e => {
+        const to = i + (e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0);
         if (to === i) return;
         e.preventDefault(); if (to < 0 || to >= c.swatches.length) return;
-        moveSw(i, to); sws.children[to].querySelector('.swgrip').focus();
+        moveSw(i, to); sws.children[to].focus();
       });
-      const row = h('div', { class: 'sw' }, mv, chip, hex, nm, rm);
-      row.addEventListener('pointerdown', e => { if (!e.button && !e.target.closest('.pname,.x')) sortSw(e, row, i); });
-      row.addEventListener('dragstart', e => { if (!e.target.closest || !e.target.closest('.pname')) e.preventDefault(); });
-      sws.append(row);
+      t.addEventListener('pointerdown', e => { if (!e.button) sortSw(e, t, i); });
+      t.addEventListener('dragstart', e => e.preventDefault());
+      sws.append(t);
     });
   }
+  // The row under the strip: name the color, copy its code or remove it.
+  function openSw(s, refocus){
+    const was = c.swatches.indexOf(sel);
+    sel = s; detail.textContent = ''; detail.hidden = !s; renderSw();
+    if (s){
+      const nm = h('input', { class: 'pname', type: 'text', maxlength: '60', placeholder: 'Color name', 'aria-label': 'Name for ' + s.hex });
+      nm.value = s.name || '';
+      nm.addEventListener('input', () => { s.name = nm.value; saveCard(c); renderSw(); });
+      nm.addEventListener('keydown', e => { if (!e.isComposing && (e.key === 'Enter' || e.key === 'Escape')){ e.preventDefault(); openSw(null, true); } });
+      detail.append(nm,
+        h('button', { class: 'hex', type: 'button', title: 'Copy ' + s.hex, text: 'Copy ' + s.hex.toUpperCase(), onclick: () => copy(s.hex) }),
+        h('button', { class: 'ibtn', type: 'button', 'aria-label': 'Remove ' + s.hex, text: 'Remove', onclick: () => { c.swatches.splice(c.swatches.indexOf(s), 1); saveCard(c, 0); openSw(null); } }));
+      nm.focus({ preventScroll: true });
+    } else if (refocus && sws.children[was]) sws.children[was].focus();
+    updateWorld();
+  }
+  el._closeSw = () => { if (sel) openSw(null); };
   function moveSw(from, to){
     if (from !== to){ c.swatches.splice(to, 0, c.swatches.splice(from, 1)[0]); saveCard(c, 0); }
     renderSw();
   }
-  // Drag a color up or down the list. A press that does not move is still a normal click.
-  function sortSw(e, row, from){
-    const rows = [...sws.children], tops = rows.map(x => x.offsetTop), sy = e.clientY, id = e.pointerId;
-    const H = row.offsetHeight, last = rows.length - 1; let on = false, to = from;
+  // Drag a color to another place in the strip. A press that does not move is still a normal click.
+  function sortSw(e, tile, from){
+    const tiles = [...sws.children], slots = tiles.map(t => ({ x: t.offsetLeft, y: t.offsetTop }));
+    const sx = e.clientX, sy = e.clientY, id = e.pointerId, W = tile.offsetWidth, H = tile.offsetHeight; let on = false, to = from;
     const move = ev => {
       if (ev.pointerId !== id) return;
-      let dy = (ev.clientY - sy) / scale();
-      if (!on){ if (Math.abs(ev.clientY - sy) < 5) return; on = true; getSelection().removeAllRanges(); sws.classList.add('sorting'); row.classList.add('lift'); }
+      if (!on){ if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return; on = true; sws.classList.add('sorting'); tile.classList.add('lift'); }
       ev.preventDefault();
-      dy = Math.max(tops[0] - tops[from], Math.min(tops[last] - tops[from], dy));
-      to = Math.max(0, Math.min(last, from + Math.round(dy / H)));
-      rows.forEach((x, k) => {
-        const shift = k === from ? dy : k > from && k <= to ? -H : k < from && k >= to ? H : 0;
-        x.style.transform = shift ? 'translateY(' + shift + 'px)' : '';
+      const xs = slots.map(p => p.x), ys = slots.map(p => p.y), o = slots[from];
+      const x = Math.max(Math.min(...xs), Math.min(Math.max(...xs), o.x + (ev.clientX - sx) / scale()));
+      const y = Math.max(Math.min(...ys), Math.min(Math.max(...ys), o.y + (ev.clientY - sy) / scale()));
+      const far = p => Math.hypot((p.x - x) / W, (p.y - y) / H);
+      to = slots.reduce((best, p, k) => far(p) < far(slots[best]) ? k : best, 0);
+      tiles.forEach((t, k) => {
+        const p = k === from ? { x, y } : slots[k > from && k <= to ? k - 1 : k < from && k >= to ? k + 1 : k];
+        t.style.transform = 'translate(' + (p.x - slots[k].x) + 'px,' + (p.y - slots[k].y) + 'px)';
       });
     };
     const end = ev => {
@@ -730,7 +757,7 @@ function buildImage(c){
   });
 
   renderSw();
-  el.append(grip, hint, wrap, cap, sws, resizer(c, el, false));
+  el.append(grip, hint, wrap, sws, detail, cap, resizer(c, el, false));
   requestAnimationFrame(() => autosize(cap));
   return el;
 }
@@ -1269,6 +1296,10 @@ function wire(){
     pop.hidden = false;
   });
   document.addEventListener('click', e => { if (!e.target.closest('.popwrap')) $('#pop').hidden = true; });
+  document.addEventListener('pointerdown', e => {
+    const here = e.target.closest('.card');
+    document.querySelectorAll('.card.image').forEach(x => { if (x !== here && x._closeSw) x._closeSw(); });
+  }, true);
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
     $('#pop').hidden = true; closeDrawer(); closeDialog();
