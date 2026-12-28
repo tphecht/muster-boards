@@ -530,12 +530,11 @@ function buildImage(c){
   c.swatches = c.swatches || [];
   const el = baseEl(c);
   const pickBtn = h('button', { class: 'ibtn', type: 'button', 'aria-pressed': 'false', title: 'Turn on, then click the image to save a color', text: 'Pick colors' });
-  const sugBtn = h('button', { class: 'ibtn', type: 'button', title: 'Add the most common colors from this image', text: 'Suggest' });
   const cropBtn = h('button', { class: 'ibtn', type: 'button', title: 'Crop or zoom in. Saved colors stay, and you can undo it any time.', text: 'Crop', onclick: () => startCrop() });
   const cropDone = h('button', { class: 'ibtn cropbtn go', type: 'button', text: 'Done', onclick: () => endCrop(true) });
   const cropAll = h('button', { class: 'ibtn cropbtn', type: 'button', title: 'Go back to the whole photo', text: 'Whole photo', onclick: () => { box = { x: 0, y: 0, w: 1, h: 1 }; drawBox(); } });
   const cropCancel = h('button', { class: 'ibtn cropbtn', type: 'button', text: 'Cancel', onclick: () => endCrop(false) });
-  const grip = h('div', { class: 'grip' }, pickBtn, cropBtn, sugBtn, cropDone, cropAll, cropCancel, delBtn(c));
+  const grip = h('div', { class: 'grip' }, pickBtn, cropBtn, cropDone, cropAll, cropCancel, delBtn(c));
   gripDrag(grip, c, el);
   const hint = h('div', { class: 'pickhint', text: 'Click the image to save the color under the cursor.' });
   const img = h('img', { alt: 'Reference image', draggable: 'false' });
@@ -680,34 +679,6 @@ function buildImage(c){
     if (!picking || !down) return; down = false;
     const s = at(e); if (s) addSw(s.hex);
     if (e.pointerType !== 'mouse') loupe.hidden = true;
-  });
-
-  sugBtn.addEventListener('click', () => {
-    if (!load()){ toast('The image is still loading. Try again in a moment.'); return; }
-    const k = Math.min(1, 64 / Math.max(cnv.width, cnv.height));
-    const sc = document.createElement('canvas'); sc.width = Math.max(1, Math.round(cnv.width * k)); sc.height = Math.max(1, Math.round(cnv.height * k));
-    const sx = sc.getContext('2d', { willReadFrequently: true }); sx.drawImage(cnv, 0, 0, sc.width, sc.height);
-    let d; try{ d = sx.getImageData(0, 0, sc.width, sc.height).data; }catch(e){ return; }
-    const bins = new Map();
-    for (let i = 0; i < d.length; i += 4){
-      if (d[i + 3] < 200) continue;
-      const key = ((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4);
-      let b = bins.get(key); if (!b){ b = [0, 0, 0, 0]; bins.set(key, b); }
-      b[0]++; b[1] += d[i]; b[2] += d[i + 1]; b[3] += d[i + 2];
-    }
-    const list = [...bins.values()].map(b => ({ n: b[0], r: b[1] / b[0], g: b[2] / b[0], b: b[3] / b[0] })).sort((a, b) => b.n - a.n);
-    const dist = (a, b) => Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
-    const out = [];
-    for (const col of list){ if (out.every(o => dist(o, col) > 45)) out.push(col); if (out.length >= 5) break; }
-    let added = 0;
-    out.forEach(col => {
-      if (c.swatches.length >= 12) return;
-      const hex = toHex(col.r, col.g, col.b);
-      const near = c.swatches.some(s => { const m = /^#(..)(..)(..)$/.exec(s.hex); return m && dist({ r: parseInt(m[1], 16), g: parseInt(m[2], 16), b: parseInt(m[3], 16) }, col) < 18; });
-      if (!near){ c.swatches.push({ hex, name: '' }); added++; }
-    });
-    if (added){ saveCard(c, 0); renderSw(); updateWorld(); toast('Added ' + added + (added === 1 ? ' color' : ' colors') + '. Delete any that are background.'); }
-    else toast('No new colors to add.');
   });
 
   renderSw();
