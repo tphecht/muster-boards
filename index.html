@@ -229,6 +229,7 @@ textarea.fld{resize:none;display:block}
 .dlg h2{margin:0;font:700 24px/1.1 var(--font-display);letter-spacing:.05em;text-transform:uppercase}
 .dlg p{margin:0;font-size:14px}
 .dlg .dlg-note{color:var(--ink-2);font-size:13px}
+.dlg .dlg-err{color:#b3261e;font-size:13px;font-weight:600}
 .dlg input[type=password]{font:inherit;font-size:14px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:9px 10px;width:100%}
 .dlg input[type=password]:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .dlg-btns{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:4px}
@@ -265,7 +266,7 @@ textarea.fld{resize:none;display:block}
       <label class="btn filebtn" for="restoreIn" title="Load boards from a backup file">Restore<input id="restoreIn" type="file" accept=".json,application/json"></label>
     </div>
     <div class="sidebtns">
-      <button class="btn" id="cloudBtn" type="button" title="Keep a copy of your boards in the cloud, protected by your key">Cloud backup</button>
+      <button class="btn" id="cloudBtn" type="button" title="Back up every change by itself, behind your password">Turn on cloud backup</button>
     </div>
     <p class="foot">Boards save automatically in this browser. <span id="backupAge"></span></p>
   </aside>
@@ -974,7 +975,7 @@ async function doBackup(){
   btn.disabled = false;
 }
 function closeDialog(){ const w = $('.dlg-wrap'); if (w) w.remove(); }
-function askRestore(data, after){
+function askRestore(data){
   closeDialog();
   const nb = data.boards.length, nc = data.cards.length;
   const when = typeof data.exported === 'string' ? ', saved ' + data.exported.slice(0, 10) : '';
@@ -985,8 +986,8 @@ function askRestore(data, after){
       h('p', { text: nb + (nb === 1 ? ' board' : ' boards') + ' and ' + nc + (nc === 1 ? ' card' : ' cards') + when + '.' }),
       h('p', { class: 'dlg-note', text: 'Replace all deletes the boards that are here now. Add to existing keeps them and brings the backup in alongside. Boards that are already here from this backup are updated, not duplicated.' }),
       h('div', { class: 'dlg-btns' }, first,
-        h('button', { class: 'btn', type: 'button', text: 'Add to existing', onclick: () => { closeDialog(); applyRestore(data, false).then(ok => ok && after && after()); } }),
-        h('button', { class: 'btn danger', type: 'button', text: 'Replace all', onclick: () => { closeDialog(); applyRestore(data, true).then(ok => ok && after && after()); } }))));
+        h('button', { class: 'btn', type: 'button', text: 'Add to existing', onclick: () => { closeDialog(); applyRestore(data, false); } }),
+        h('button', { class: 'btn danger', type: 'button', text: 'Replace all', onclick: () => { closeDialog(); applyRestore(data, true); } }))));
   document.body.append(wrap); first.focus();
 }
 async function applyRestore(data, replace){
@@ -1036,149 +1037,252 @@ async function onRestoreFile(e){
   askRestore(data);
 }
 
-/* ---------- cloud backup (your Cloudflare Worker, protected by a secret key) ---------- */
-const CLOUD = 'https://tylerhecht.com/api/sync', MAX_CLOUD_IMG = 10 * 1024 * 1024, AUTO_MS = 45000;
-let cloudBusy = false, cloudAgain = false, cloudT = null, cloudMsg = '';
-const hashCache = new WeakMap();
+/* ---------- cloud backup (your Cloudflare Worker, behind a password) ----------
+   Every device keeps the fingerprints of what it last had in common with the cloud
+   (meta.cloudSeen). A sync compares both sides with that, so new, changed and deleted
+   boards and cards travel both ways, and nothing is lost when both sides changed. */
+const CLOUD = 'https://tylerhecht.com/api/sync', MAX_CLOUD_IMG = 10 * 1024 * 1024;
+const SYNC_SOON = 8000, SYNC_MAX_WAIT = 45000, SYNC_POLL = 60000;
+let cloudBusy = false, cloudAgain = false, cloudT = null, cloudDue = 0, cloudMsg = '';
+const blobHash = new WeakMap(); // blob -> sha256
 async function sha256Blob(b){
-  if (hashCache.has(b)) return hashCache.get(b);
-  const buf = await crypto.subtle.digest('SHA-256', await b.arrayBuffer());
-  const hex = Array.from(new Uint8Array(buf), x => x.toString(16).padStart(2, '0')).join('');
-  hashCache.set(b, hex); return hex;
+  const d = await crypto.subtle.digest('SHA-256', await b.arrayBuffer());
+  return Array.from(new Uint8Array(d), x => x.toString(16).padStart(2, '0')).join('');
 }
 async function cloudCall(path, opt){
   opt = opt || {};
   const r = await fetch(CLOUD + path, Object.assign({}, opt, { headers: Object.assign({ authorization: 'Bearer ' + S.meta.syncToken }, opt.headers || {}) }));
   if (r.status === 401) throw Object.assign(new Error('auth'), { code: 'auth' });
+  if (!r.ok && r.status !== 404 && r.status !== 409) throw new Error(path + ' ' + r.status);
   return r;
+}
+const postJson = (path, body) => cloudCall(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+/* what a board or card looks like in the cloud, and a short fingerprint of it */
+function portable(c){
+  const o = Object.assign({}, c); delete o.blob;
+  if (c.blob instanceof Blob){ delete o.img; if (c.blob.size <= MAX_CLOUD_IMG) o.img = { h: blobHash.get(c.blob), type: c.blob.type || 'image/png' }; }
+  return JSON.parse(JSON.stringify(o));
+}
+function canon(v){
+  if (Array.isArray(v)) return '[' + v.map(canon).join() + ']';
+  if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canon(v[k])).join() + '}';
+  return JSON.stringify(v);
+}
+function finger(v){
+  const s = canon(v); let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++){ const ch = s.charCodeAt(i); a = Math.imul(a ^ ch, 2654435761); b = Math.imul(b ^ ch, 1597334677); }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+}
+function sameContent(a, b){ const f = o => { const p = Object.assign({}, o); delete p.x; delete p.y; delete p.z; return canon(p); }; return f(a) === f(b); }
+function toMap(boards, cards){
+  const m = new Map();
+  boards.forEach(b => m.set('b:' + b.id, b)); cards.forEach(c => m.set('c:' + c.id, c));
+  return m;
+}
+const fingers = m => { const o = {}; m.forEach((v, k) => { o[k] = finger(v); }); return o; };
+async function hashBlobs(){
+  for (;;){
+    const c = S.cards.find(x => x.blob instanceof Blob && !blobHash.has(x.blob)); if (!c) return;
+    const b = c.blob; blobHash.set(b, await sha256Blob(b));
+  }
+}
+const localMap = () => toMap(S.boards.map(b => JSON.parse(JSON.stringify(b))), S.cards.map(portable));
+
+/* seen: fingerprints both sides last shared. L: this device. R: the cloud. */
+function mergeMaps(seen, L, R){
+  const out = new Map();
+  new Set([...L.keys(), ...R.keys()]).forEach(k => {
+    const l = L.get(k), r = R.get(k), fl = l && finger(l), fr = r && finger(r), s = seen[k];
+    if (fl === fr || fr === s){ if (l) out.set(k, l); return; } // same, or only this device changed it
+    if (fl === s){ if (r) out.set(k, r); return; }              // only the cloud changed it
+    if (!l || !r){ out.set(k, l || r); return; }                // edited on one side, deleted on the other: keep the edit
+    out.set(k, l);
+    if (k[0] === 'c' && !sameContent(l, r)){                    // edited on both sides: keep both
+      const id = r.id + '-' + fr; out.set('c:' + id, Object.assign({}, r, { id, x: (r.x || 0) + 40, y: (r.y || 0) + 40 }));
+    }
+  });
+  // a surviving card brings its deleted board back
+  out.forEach((v, k) => { if (k[0] !== 'c') return; const bk = 'b:' + v.boardId; if (!out.has(bk)){ const b = L.get(bk) || R.get(bk); if (b) out.set(bk, b); } });
+  return out;
+}
+async function applyMerged(out, L, got){
+  const byId = new Map(S.cards.map(c => [c.id, c])), writes = [];
+  let stage = false, any = false;
+  const drop = c => { pending.delete(c.id); clearTimeout(timers.get(c.id)); timers.delete(c.id); const u = urls.get(c.id); if (u){ URL.revokeObjectURL(u); urls.delete(c.id); } };
+  const blobs = new Map(got); S.cards.forEach(c => { if (c.blob instanceof Blob) blobs.set(blobHash.get(c.blob), c.blob); });
+  L.forEach((v, k) => {
+    if (out.has(k)) return; any = true;
+    if (k[0] === 'c'){ drop(byId.get(v.id)); if (v.boardId === S.cur) stage = true; writes.push(DB.del('cards', v.id)); }
+    else { if (v.id === S.cur) stage = true; writes.push(DB.del('boards', v.id)); }
+  });
+  const boards = [], cards = [];
+  out.forEach((v, k) => {
+    const same = L.has(k) && finger(L.get(k)) === finger(v);
+    if (k[0] === 'b'){
+      if (same) boards.push(S.boards.find(b => b.id === v.id));
+      else { any = true; const b = Object.assign({}, v); boards.push(b); writes.push(DB.put('boards', b)); }
+      return;
+    }
+    const old = byId.get(v.id);
+    if (same){ cards.push(old); return; }
+    any = true; if (v.boardId === S.cur || (old && old.boardId === S.cur)) stage = true;
+    const c = Object.assign({}, v);
+    if (c.img && blobs.get(c.img.h)){ c.blob = blobs.get(c.img.h); delete c.img; }
+    else if (!c.img && old && old.blob) c.blob = old.blob; // too big for the cloud, but still here
+    if (old) drop(old);
+    cards.push(c); writes.push(DB.put('cards', c));
+  });
+  if (!any) return;
+  S.boards = boards; S.cards = cards; S.z = Math.max(10, ...cards.map(c => c.z || 0));
+  if (!S.boards.length) makeBoard('Untitled board');
+  if (!S.boards.some(b => b.id === S.cur)) openBoard(sortedBoards()[0].id);
+  else {
+    renderSide(); renderRefs(); if (stage) renderStage();
+    if (document.activeElement !== $('#title')) $('#title').value = curBoard().name;
+  }
+  await Promise.all(writes);
+}
+/* The example boards of a brand new browser should not be added to boards you already have. */
+function dropExamples(L){
+  const names = ['Example: Ultramarines', 'Example: Painting techniques'];
+  const words = c => [c.type, c.caption, c.text, c.title, c.url, c.name, (c.swatches || []).map(s => s.hex + s.name).join()].filter(Boolean).join('|');
+  const known = new Set(seedCards('', '').map(words));
+  L.forEach((b, k) => {
+    if (k[0] !== 'b' || !names.includes(b.name)) return;
+    const mine = [...L].filter(([, c]) => c.boardId === b.id);
+    if (mine.every(([, c]) => known.has(words(c)))){ L.delete(k); mine.forEach(([ck]) => L.delete(ck)); }
+  });
+}
+let lastTouch = 0, pressing = false;
+addEventListener('pointerdown', () => { pressing = true; lastTouch = Date.now(); }, true);
+['pointerup', 'pointercancel'].forEach(t => addEventListener(t, () => { pressing = false; lastTouch = Date.now(); }, true));
+['keydown', 'input'].forEach(t => addEventListener(t, () => { lastTouch = Date.now(); }, true));
+const handsOn = () => !document.hidden && (pressing || Date.now() - lastTouch < 4000 || !!document.querySelector('.card.cropping'));
+
+/* One round: bring in what changed in the cloud, then send what changed here. False means another device got in between. */
+async function syncOnce(loud){
+  const r = await cloudCall('/state?known=' + encodeURIComponent(S.meta.cloudBase || ''));
+  const d = await r.json();
+  flushAll();
+  if (!d.same){
+    const st = d.state, R = st ? toMap(st.boards, st.cards) : new Map(), got = new Map();
+    const seen = st ? (S.meta.cloudSeen || {}) : {}; // an empty cloud never means "delete everything here"
+    await hashBlobs();
+    const have = new Set(S.cards.filter(c => c.blob instanceof Blob).map(c => blobHash.get(c.blob)));
+    for (const c of R.values()){
+      if (!c.img || have.has(c.img.h) || got.has(c.img.h) || seen['c:' + c.id] === finger(c)) continue;
+      const ir = await cloudCall('/image/' + c.img.h); if (!ir.ok) continue; // the card keeps its reference, so nothing is lost
+      const b = new Blob([await ir.arrayBuffer()], { type: c.img.type || 'image/png' }); blobHash.set(b, c.img.h); got.set(c.img.h, b);
+    }
+    await hashBlobs();
+    if (!loud && handsOn()) throw Object.assign(new Error('busy'), { code: 'busy' });
+    flushAll();
+    // from here to the end of the merge nothing waits, so no edit can slip in between
+    const L = localMap(), real = new Map(L);
+    if (R.size && !Object.keys(seen).length) dropExamples(L);
+    const out = mergeMaps(seen, L, R);
+    const done = applyMerged(out, real, got);
+    S.meta.cloudSeen = fingers(R); S.meta.cloudBase = st ? st.updatedAt : null;
+    await done;
+    await Promise.all([setMeta('cloudSeen', S.meta.cloudSeen), setMeta('cloudBase', S.meta.cloudBase)]);
+  }
+  await hashBlobs();
+  const L = localMap(), now = fingers(L), seen = S.meta.cloudSeen || {};
+  const keys = Object.keys(now);
+  if (S.meta.cloudBase && keys.length === Object.keys(seen).length && keys.every(k => now[k] === seen[k])) return true;
+  const blobs = new Map(); S.cards.forEach(c => { if (c.blob instanceof Blob && c.blob.size <= MAX_CLOUD_IMG) blobs.set(blobHash.get(c.blob), c.blob); });
+  const boards = [], cards = []; L.forEach((v, k) => (k[0] === 'b' ? boards : cards).push(v));
+  if (blobs.size){
+    const hs = [...blobs.keys()], missing = [];
+    for (let i = 0; i < hs.length; i += 1000) missing.push(...(await (await postJson('/check', { hashes: hs.slice(i, i + 1000) })).json()).missing);
+    for (const hh of missing){
+      const t = blobs.get(hh).type;
+      await cloudCall('/image/' + hh, { method: 'PUT', headers: { 'content-type': /^image\//.test(t) ? t : 'image/png' }, body: blobs.get(hh) });
+    }
+  }
+  const pr = await cloudCall('/state', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ app: BACKUP_APP, version: 2, boards, cards, base: S.meta.cloudBase || null }) });
+  if (pr.status === 409) return false;
+  const res = await pr.json();
+  await Promise.all([setMeta('cloudSeen', now), setMeta('cloudBase', res.updatedAt)]);
+  return true;
+}
+function scheduleCloud(ms){
+  if (!S.meta.syncToken) return;
+  const now = Date.now(); if (!cloudT) cloudDue = now + SYNC_MAX_WAIT;
+  clearTimeout(cloudT);
+  cloudT = setTimeout(() => { cloudT = null; cloudSync(); }, Math.max(0, Math.min(ms || SYNC_SOON, cloudDue - now)));
+}
+async function cloudSync(opts){
+  const loud = !!(opts && opts.loud);
+  if (!S.meta.syncToken) return;
+  if (cloudBusy){ cloudAgain = true; return; }
+  cloudBusy = true; if (loud){ cloudMsg = 'Backing up...'; checkReminder(); }
+  let retry = 0;
+  try{
+    let n = 0; while (!(await syncOnce(loud))) if (++n > 5) throw new Error('conflict');
+    await setMeta('lastCloud', Date.now()); cloudMsg = '';
+    if (loud) toast('Backed up to the cloud: ' + S.boards.length + (S.boards.length === 1 ? ' board, ' : ' boards, ') + S.cards.length + (S.cards.length === 1 ? ' card.' : ' cards.'));
+  }catch(e){
+    if (e && e.code === 'auth'){ cloudMsg = ''; await setMeta('syncToken', ''); toast('Cloud backup is off on this device. Click Cloud backup and enter the password again.'); }
+    else if (e && e.code === 'busy') retry = 5000;
+    else { cloudMsg = 'Could not reach the cloud. It will keep trying.'; if (loud) toast('The cloud backup did not go through. It will keep trying.'); }
+  }
+  cloudBusy = false; checkReminder();
+  if (cloudAgain || retry){ cloudAgain = false; scheduleCloud(retry); }
+}
+async function cloudLogin(password){
+  let r; try{ r = await fetch(CLOUD + '/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }) }); }
+  catch(e){ return 'Could not reach the cloud. Check your connection and try again.'; }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.token) return d.error || 'Something went wrong. Try again in a minute.';
+  await setMeta('syncToken', d.token);
+  return '';
 }
 async function cloudDisconnect(){
   clearTimeout(cloudT); cloudT = null; cloudMsg = '';
-  await Promise.all([setMeta('syncToken', ''), setMeta('cloudBase', null), setMeta('lastCloud', 0)]);
-  checkReminder();
-}
-function scheduleCloud(){
-  if (!S.meta.syncToken || !S.meta.cloudBase) return;
-  clearTimeout(cloudT);
-  cloudT = setTimeout(() => { cloudT = null; cloudBackup({ quiet: true }); }, AUTO_MS);
-}
-async function cloudBackup(opts){
-  opts = opts || {};
-  if (!S.meta.syncToken) return;
-  if (cloudBusy){ cloudAgain = true; return; }
-  cloudBusy = true; cloudMsg = 'Backing up to the cloud...'; checkReminder();
-  try{
-    flushAll();
-    const cards = [], blobs = new Map(); let skipped = 0;
-    for (const c of S.cards){
-      const o = Object.assign({}, c); delete o.blob;
-      if (c.blob instanceof Blob){
-        if (c.blob.size > MAX_CLOUD_IMG) skipped++;
-        else { const hh = await sha256Blob(c.blob); o.img = { h: hh, type: c.blob.type || 'image/png' }; blobs.set(hh, c.blob); }
-      }
-      cards.push(o);
-    }
-    let missing = [];
-    if (blobs.size){
-      const r = await cloudCall('/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hashes: Array.from(blobs.keys()) }) });
-      if (!r.ok) throw new Error('check ' + r.status);
-      missing = (await r.json()).missing || [];
-    }
-    for (const hh of missing){
-      const b = blobs.get(hh);
-      const r = await cloudCall('/image/' + hh, { method: 'PUT', headers: { 'content-type': b.type || 'image/png' }, body: b });
-      if (!r.ok) throw new Error('image ' + r.status);
-    }
-    const manifest = { app: BACKUP_APP, version: 2, boards: S.boards, cards, base: S.meta.cloudBase || null, force: !!opts.force };
-    const r = await cloudCall('/state', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(manifest) });
-    if (r.status === 409){ cloudMsg = 'The cloud has a different version. Open Cloud backup to choose.'; cloudBusy = false; checkReminder(); cloudConflict((await r.json()).cloud); return; }
-    if (!r.ok) throw new Error('state ' + r.status);
-    const d = await r.json();
-    await setMeta('cloudBase', d.updatedAt); await setMeta('lastCloud', Date.now());
-    cloudMsg = '';
-    if (!opts.quiet) toast('Backed up to the cloud: ' + S.boards.length + ' boards, ' + S.cards.length + ' cards.' + (skipped ? ' ' + skipped + ' image' + (skipped === 1 ? '' : 's') + ' over 10 MB left out.' : ''));
-  }catch(e){
-    if (e && e.code === 'auth'){ await cloudDisconnect(); toast('The cloud key was not accepted. Connect again with the right key.'); }
-    else { cloudMsg = 'Cloud backup failed. It will try again after your next change.'; if (!opts.quiet) toast('The cloud backup did not go through. Check your connection and try again.'); }
-  }
-  cloudBusy = false; checkReminder();
-  if (cloudAgain){ cloudAgain = false; scheduleCloud(); }
-}
-async function cloudRestore(){
-  if (!S.meta.syncToken) return;
-  try{
-    toast('Getting your boards from the cloud...');
-    const r = await cloudCall('/state');
-    if (!r.ok) throw new Error('state ' + r.status);
-    const st = (await r.json()).state;
-    if (!st){ toast('There is no cloud backup yet.'); return; }
-    const data = { app: BACKUP_APP, version: 1, exported: st.updatedAt, boards: (st.boards || []).filter(b => b && b.id != null), cards: [] };
-    let lost = 0;
-    for (const raw of st.cards || []){
-      if (!raw || raw.id == null || raw.boardId == null) continue;
-      const c = Object.assign({}, raw); const ref = c.img; delete c.img;
-      if (ref && ref.h){
-        try{
-          const ir = await cloudCall('/image/' + ref.h);
-          if (ir.ok) c.blob = new Blob([await ir.arrayBuffer()], { type: ref.type || 'image/png' }); else lost++;
-        }catch(e){ if (e && e.code === 'auth') throw e; lost++; }
-      }
-      data.cards.push(c);
-    }
-    if (lost) toast(lost + ' image' + (lost === 1 ? ' was' : 's were') + ' missing in the cloud and will be blank.');
-    askRestore(data, async () => { await setMeta('cloudBase', st.updatedAt); await setMeta('lastCloud', Date.now()); cloudMsg = ''; checkReminder(); });
-  }catch(e){
-    if (e && e.code === 'auth'){ await cloudDisconnect(); toast('The cloud key was not accepted. Connect again with the right key.'); }
-    else toast('Could not reach the cloud. Check your connection and try again.');
-  }
-}
-function cloudConflict(info){
-  closeDialog();
-  const when = info && info.updatedAt ? info.updatedAt.slice(0, 16).replace('T', ' ') + ' UTC' : 'an earlier time';
-  const first = h('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: closeDialog });
-  const wrap = h('div', { class: 'dlg-wrap', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'dlgT' },
-    h('div', { class: 'dlg' },
-      h('h2', { id: 'dlgT', text: 'Cloud copy found' }),
-      h('p', { text: 'The cloud already has a backup from ' + when + (info ? ' with ' + info.boards + (info.boards === 1 ? ' board' : ' boards') + ' and ' + info.cards + (info.cards === 1 ? ' card' : ' cards') : '') + '. It is different from what this device last saw.' }),
-      h('p', { class: 'dlg-note', text: 'Restore brings the cloud copy here. Overwrite replaces the cloud copy with this device (the old cloud version is kept as a snapshot).' }),
-      h('div', { class: 'dlg-btns' }, first,
-        h('button', { class: 'btn danger', type: 'button', text: 'Overwrite cloud', onclick: () => { closeDialog(); cloudBackup({ force: true }); } }),
-        h('button', { class: 'btn primary', type: 'button', text: 'Restore cloud copy', onclick: () => { closeDialog(); cloudRestore(); } }))));
-  document.body.append(wrap); first.focus();
+  try{ await cloudCall('/logout', { method: 'POST' }); }catch(e){}
+  await setMeta('syncToken', ''); checkReminder();
 }
 function openCloud(){
   closeDialog();
-  const m = S.meta;
-  const cancel = h('button', { class: 'btn', type: 'button', text: m.syncToken ? 'Close' : 'Cancel', onclick: closeDialog });
-  let body, btns;
-  if (!m.syncToken){
-    const key = h('input', { id: 'cloudKey', type: 'password', autocomplete: 'off', placeholder: 'Your cloud key', 'aria-label': 'Cloud key' });
-    const go = () => {
-      const v = key.value.trim();
-      if (v.length < 24){ toast('That key looks too short.'); return; }
-      closeDialog();
-      setMeta('syncToken', v).then(() => cloudBackup({}));
+  const m = S.meta, on = !!m.syncToken;
+  const cancel = h('button', { class: 'btn', type: 'button', text: on ? 'Close' : 'Cancel', onclick: closeDialog });
+  let body, btns, field = null;
+  if (!on){
+    field = h('input', { id: 'cloudKey', type: 'password', autocomplete: 'current-password', placeholder: 'Password', 'aria-label': 'Password' });
+    const err = h('p', { class: 'dlg-err', role: 'alert', hidden: true });
+    const go = h('button', { class: 'btn primary', type: 'button', text: 'Turn on' });
+    const run = async () => {
+      if (!field.value || go.disabled) return;
+      go.disabled = true; err.hidden = true;
+      const bad = await cloudLogin(field.value.trim());
+      go.disabled = false;
+      if (bad){ err.textContent = bad; err.hidden = false; field.select(); return; }
+      closeDialog(); cloudSync({ loud: true });
     };
-    key.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
-    body = [h('p', { text: 'Keep a copy of your boards in your own Cloudflare account, so you can open them on any device. Only someone with your key can save to it.' }), key,
-      h('p', { class: 'dlg-note', text: 'The key is stored in this browser only. It is not part of file backups.' })];
-    btns = [cancel, h('button', { class: 'btn primary', type: 'button', text: 'Connect', onclick: go })];
+    go.addEventListener('click', run);
+    field.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
+    body = [h('p', { text: 'Enter your password once on each device. After that, everything you change is backed up by itself, and your devices stay in step.' }), field, err,
+      h('p', { class: 'dlg-note', text: 'Boards already on this device are added to your backup. Nothing is replaced.' })];
+    btns = [cancel, go];
   } else {
-    body = [h('p', { text: cloudMsg || (m.lastCloud ? 'Last cloud backup: ' + ago(m.lastCloud) + '.' : 'Connected. No backup finished yet.') }),
-      h('p', { class: 'dlg-note', text: 'Changes back up on their own about a minute after you stop editing. Restore replaces or adds to what is on this device.' })];
+    body = [h('p', { text: cloudMsg || (m.lastCloud ? 'Everything is backed up. Last checked ' + clock(m.lastCloud) + '.' : 'Connected. The first backup is on its way.') }),
+      h('p', { class: 'dlg-note', text: 'Changes are backed up by themselves a few seconds after you make them.' })];
     btns = [cancel,
-      h('button', { class: 'btn danger', type: 'button', text: 'Disconnect', onclick: () => { closeDialog(); cloudDisconnect().then(() => toast('Disconnected from the cloud on this device.')); } }),
-      h('button', { class: 'btn', type: 'button', text: 'Restore from cloud', onclick: () => { closeDialog(); cloudRestore(); } }),
-      h('button', { class: 'btn primary', type: 'button', text: 'Back up now', onclick: () => { closeDialog(); cloudBackup({}); } })];
+      h('button', { class: 'btn', type: 'button', text: 'Turn off on this device', onclick: () => { closeDialog(); cloudDisconnect().then(() => toast('Cloud backup is off on this device. Your boards are still here and in the cloud.')); } }),
+      h('button', { class: 'btn primary', type: 'button', text: 'Back up now', onclick: () => { closeDialog(); cloudSync({ loud: true }); } })];
   }
   const wrap = h('div', { class: 'dlg-wrap', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'dlgT' },
     h('div', { class: 'dlg' }, h('h2', { id: 'dlgT', text: 'Cloud backup' }), ...body, h('div', { class: 'dlg-btns' }, ...btns)));
-  document.body.append(wrap);
-  const f = $('#cloudKey') || cancel; f.focus();
+  document.body.append(wrap); (field || cancel).focus();
 }
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden && cloudT){ clearTimeout(cloudT); cloudT = null; cloudBackup({ quiet: true }); }
-});
+function clock(ms){ const d = new Date(ms), t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); return d.toDateString() === new Date().toDateString() ? 'at ' + t : 'on ' + d.toLocaleDateString() + ' at ' + t; }
+document.addEventListener('visibilitychange', () => { if (!document.hidden || cloudT){ clearTimeout(cloudT); cloudT = null; cloudSync(); } });
+addEventListener('online', () => cloudSync());
+setInterval(() => { if (!document.hidden) cloudSync(); }, SYNC_POLL);
 
 /* ---------- backup reminder and persistent storage ---------- */
 const REMIND_DAYS = 7, SNOOZE_DAYS = 3, DAY = 864e5;
@@ -1202,9 +1306,11 @@ function checkReminder(){
   const m = S.meta, now = Date.now();
   if (m.syncToken){
     $('#nudge').hidden = true;
-    $('#backupAge').textContent = cloudMsg || (m.lastCloud ? 'Cloud backup: ' + ago(m.lastCloud) + '.' : 'Cloud backup connected.');
+    $('#backupAge').textContent = cloudMsg || (m.lastCloud ? 'Backed up to the cloud ' + clock(m.lastCloud) + '.' : 'Cloud backup is on.');
+    $('#cloudBtn').textContent = 'Cloud backup: on';
     return;
   }
+  $('#cloudBtn').textContent = 'Turn on cloud backup';
   $('#backupAge').textContent = m.lastBackup ? 'Last backup: ' + ago(m.lastBackup) + '.' : 'No backup yet. Back up to keep a copy or move to another device.';
   const base = m.lastBackup || m.firstSeen || now;
   const changed = (m.lastEdit || 0) > (m.lastBackup || 0);
@@ -1243,18 +1349,21 @@ function makeSample(){
     c.toBlob(b => res(b), 'image/png');
   });
 }
+function seedCards(a, b){
+  return [
+    { type: 'image', boardId: a, x: 60, y: 60, w: 340, nw: 640, nh: 440, caption: 'Sample image. Press Pick colors, then click the armor to save a swatch. Paste your own reference to replace it.',
+      swatches: [{ hex: '#2a4aa8', name: 'Armor basecoat' }, { hex: '#c9a227', name: 'Gold trim' }, { hex: '#a3231a', name: 'Emblem red' }] },
+    { type: 'note', boardId: a, x: 450, y: 70, w: 230, h: 170, color: 'yellow', text: 'Example note: armor blue, trim gold, emblem red. Check the helmet reference before starting.' },
+    { type: 'link', boardId: a, x: 450, y: 270, w: 260, title: 'Example link: tutorial to follow', url: '', text: 'Paste a real address above.' },
+    { type: 'board', boardId: a, x: 450, y: 450, w: 230, target: b },
+    { type: 'note', boardId: b, x: 60, y: 60, w: 250, h: 170, color: 'green', text: 'Example note: edge highlight is one thin line, one step lighter than the base, only on edges that catch light.' }
+  ];
+}
 async function seed(){
   const t = Date.now(), b1 = { id: uid(), name: 'Example: Ultramarines', t }, b2 = { id: uid(), name: 'Example: Painting techniques', t: t + 1 };
   S.boards.push(b1, b2); DB.put('boards', b1); DB.put('boards', b2);
   const blob = await makeSample();
-  const list = [
-    { type: 'image', boardId: b1.id, x: 60, y: 60, w: 340, blob, nw: 640, nh: 440, caption: 'Sample image. Press Pick colors, then click the armor to save a swatch. Paste your own reference to replace it.',
-      swatches: [{ hex: '#2a4aa8', name: 'Armor basecoat' }, { hex: '#c9a227', name: 'Gold trim' }, { hex: '#a3231a', name: 'Emblem red' }] },
-    { type: 'note', boardId: b1.id, x: 450, y: 70, w: 230, h: 170, color: 'yellow', text: 'Example note: armor blue, trim gold, emblem red. Check the helmet reference before starting.' },
-    { type: 'link', boardId: b1.id, x: 450, y: 270, w: 260, title: 'Example link: tutorial to follow', url: '', text: 'Paste a real address above.' },
-    { type: 'board', boardId: b1.id, x: 450, y: 450, w: 230, target: b2.id },
-    { type: 'note', boardId: b2.id, x: 60, y: 60, w: 250, h: 170, color: 'green', text: 'Example note: edge highlight is one thin line, one step lighter than the base, only on edges that catch light.' }
-  ];
+  const list = seedCards(b1.id, b2.id); list[0].blob = blob;
   list.forEach((c, i) => { c.id = uid(); c.z = i + 1; S.cards.push(c); DB.put('cards', c); });
   S.z = 10; S.cur = b1.id; DB.put('meta', { k: 'cur', v: b1.id }); DB.put('meta', { k: 'seeded', v: 1 });
 }
@@ -1377,6 +1486,7 @@ async function init(){
   openBoard(S.cur);
   checkReminder();
   askPersist();
+  cloudSync();
 }
 init();
 })();
