@@ -109,13 +109,14 @@ button,input,textarea{font-family:inherit}
 /* Canvas */
 .canvaswrap{position:relative;flex:1;min-height:0;display:flex}
 .viewport{position:relative;flex:1;min-width:0;overflow:auto;background:var(--mat);overscroll-behavior:contain}
-.world{position:relative}
+.world{position:relative;overflow:hidden}
 .viewport{cursor:grab}
 .viewport.panning{cursor:grabbing}
 .viewport.panning .card{pointer-events:none}
 .card{cursor:default}
 #zval{cursor:pointer;background:none;border:0;color:inherit}
-.stage{position:absolute;left:0;top:0;transform-origin:0 0;
+.stage{position:absolute;left:0;top:0;transform-origin:0 0}
+.stage::before{content:"";position:absolute;inset:calc(var(--spill,0px) * -1);z-index:-1;
   background-image:linear-gradient(var(--mat-line-2) 1px,transparent 1px),linear-gradient(90deg,var(--mat-line-2) 1px,transparent 1px),linear-gradient(var(--mat-line) 1px,transparent 1px),linear-gradient(90deg,var(--mat-line) 1px,transparent 1px);
   background-size:240px 240px,240px 240px,48px 48px,48px 48px}
 .empty{position:absolute;inset:0;display:grid;place-items:center;padding:24px;pointer-events:none}
@@ -408,32 +409,46 @@ function imgUrl(c){ let u = urls.get(c.id); if (!u){ u = URL.createObjectURL(c.b
 const cardEl = id => $('#stage [data-id="' + id + '"]');
 
 /* ---------- world, zoom, placement ---------- */
+// S.ox, S.oy: where the board's 0,0 sits inside the scrollable area, in screen pixels.
+// There is almost a full screen of spare room on every side, so any card can be centered.
 function updateWorld(){
-  let mw = 3000, mh = 2000;
+  let x0 = 0, y0 = 0, mw = 3000, mh = 2000;
   cardsOf(S.cur).forEach(c => {
     const el = cardEl(c.id), hh = el ? el.offsetHeight : (c.h || 240);
-    mw = Math.max(mw, c.x + c.w + 800); mh = Math.max(mh, c.y + hh + 800);
+    x0 = Math.min(x0, c.x); y0 = Math.min(y0, c.y);
+    mw = Math.max(mw, c.x + c.w); mh = Math.max(mh, c.y + hh);
   });
-  const sc = scale(), st = $('#stage'), wd = $('#world'), vpt = $('#viewport');
-  mw = Math.max(mw, Math.ceil(vpt.clientWidth / sc)); mh = Math.max(mh, Math.ceil(vpt.clientHeight / sc));
+  const sc = scale(), st = $('#stage'), wd = $('#world'), vp = $('#viewport');
+  const padX = Math.round(vp.clientWidth * .9), padY = Math.round(vp.clientHeight * .9);
+  const ox = Math.round(padX - x0 * sc), oy = Math.round(padY - y0 * sc), dx = ox - (S.ox || 0), dy = oy - (S.oy || 0);
+  const sl = vp.scrollLeft, sp = vp.scrollTop;
+  S.ox = ox; S.oy = oy;
+  st.style.left = ox + 'px'; st.style.top = oy + 'px';
   st.style.width = mw + 'px'; st.style.height = mh + 'px'; st.style.transform = 'scale(' + sc + ')';
-  wd.style.width = (mw * sc) + 'px'; wd.style.height = (mh * sc) + 'px';
+  st.style.setProperty('--spill', Math.ceil(Math.max(ox, oy, padX, padY) / sc / 240) * 240 + 'px');
+  wd.style.width = (ox + mw * sc + padX) + 'px'; wd.style.height = (oy + mh * sc + padY) + 'px';
+  if (dx) vp.scrollLeft = sl + dx; // keep what is on screen where it is
+  if (dy) vp.scrollTop = sp + dy;
   $('#zval').textContent = Math.round(sc * 100) + '%';
+}
+// A point on the screen, in board coordinates
+function toWorld(clientX, clientY){
+  const vp = $('#viewport'), r = vp.getBoundingClientRect();
+  return { x: (clientX - r.left + vp.scrollLeft - S.ox) / scale(), y: (clientY - r.top + vp.scrollTop - S.oy) / scale() };
 }
 function setZoom(ns, clientX, clientY){
   ns = Math.max(MINZ, Math.min(MAXZ, ns)); if (Math.abs(ns - S.sc) < 0.0005) return;
-  const vp = $('#viewport'), r = vp.getBoundingClientRect(), old = scale();
+  const vp = $('#viewport'), r = vp.getBoundingClientRect();
   const ax = clientX == null ? vp.clientWidth / 2 : clientX - r.left;
   const ay = clientY == null ? vp.clientHeight / 2 : clientY - r.top;
-  const wx = (vp.scrollLeft + ax) / old, wy = (vp.scrollTop + ay) / old;
+  const w = toWorld(r.left + ax, r.top + ay);
   S.sc = ns; updateWorld();
-  vp.scrollLeft = wx * ns - ax; vp.scrollTop = wy * ns - ay;
+  vp.scrollLeft = w.x * ns + S.ox - ax; vp.scrollTop = w.y * ns + S.oy - ay;
 }
 function spawnPos(w, hh, at){
-  if (at) return { x: Math.max(0, Math.round(at.x - w / 2)), y: Math.max(0, Math.round(at.y - 40)) };
-  const vp = $('#viewport'), sc = scale(), n = S.spawn++ % 6;
-  const cx = (vp.scrollLeft + vp.clientWidth / 2) / sc, cy = (vp.scrollTop + vp.clientHeight / 2) / sc;
-  return { x: Math.max(16, Math.round(cx - w / 2 - 50 + n * 28)), y: Math.max(16, Math.round(cy - hh / 2 - 50 + n * 28)) };
+  if (at) return { x: Math.round(at.x - w / 2), y: Math.round(at.y - 40) };
+  const vp = $('#viewport'), r = vp.getBoundingClientRect(), n = S.spawn++ % 6, m = toWorld(r.left + vp.clientWidth / 2, r.top + vp.clientHeight / 2);
+  return { x: Math.round(m.x - w / 2 - 50 + n * 28), y: Math.round(m.y - hh / 2 - 50 + n * 28) };
 }
 function bringFront(c, el){ if (c.z === S.z) return; c.z = ++S.z; el.style.zIndex = c.z; saveCard(c, 600); }
 
@@ -446,7 +461,7 @@ function startDrag(e, c, el, target){
   const mv = ev => {
     const sc = scale(), dx = (ev.clientX - sx) / sc, dy = (ev.clientY - sy) / sc;
     if (Math.abs(dx) + Math.abs(dy) > 2) moved = true;
-    c.x = Math.max(0, Math.round(ox + dx)); c.y = Math.max(0, Math.round(oy + dy));
+    c.x = Math.round(ox + dx); c.y = Math.round(oy + dy);
     el.style.left = c.x + 'px'; el.style.top = c.y + 'px';
   };
   const up = () => {
@@ -907,7 +922,9 @@ function openBoard(id){
   closeDrawer(); $('#pop').hidden = true; disarmDelete();
   $('#title').value = curBoard().name;
   renderSide(); renderRefs(); renderStage();
-  $('#viewport').scrollTo(0, 0);
+  // start at the board's top left corner, or further out if cards sit beyond it
+  const cs = cardsOf(id), sc = scale();
+  $('#viewport').scrollTo(S.ox + Math.min(0, ...cs.map(c => (c.x - 40) * sc)), S.oy + Math.min(0, ...cs.map(c => (c.y - 40) * sc)));
 }
 function deleteBoard(id){
   const gone = S.cards.filter(c => c.boardId === id || (c.type === 'board' && c.target === id));
@@ -1427,7 +1444,8 @@ function wire(){
     if (/^https?:\/\/\S+$/i.test(text)) addLink(text); else addNote(text);
   });
   const vp = $('#viewport');
-  const dropPos = e => { const r = vp.getBoundingClientRect(), sc = scale(); return { x: (e.clientX - r.left + vp.scrollLeft) / sc, y: (e.clientY - r.top + vp.scrollTop) / sc }; };
+  const dropPos = e => toWorld(e.clientX, e.clientY);
+  addEventListener('resize', updateWorld);
   vp.addEventListener('wheel', e => {
     e.preventDefault();
     let dy = e.deltaY; if (e.deltaMode === 1) dy *= 16; else if (e.deltaMode === 2) dy *= 400;
