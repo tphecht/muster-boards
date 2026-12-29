@@ -588,11 +588,14 @@ function buildImage(c){
   function renderSw(){
     sws.textContent = '';
     const n = c.swatches.length;
-    sws.style.gridTemplateColumns = 'repeat(' + (n > 8 ? Math.ceil(n / 2) : Math.max(1, n)) + ',minmax(0,1fr))';
+    // up to 4 in one row; more are split in half, with the odd one on top. Each row fills the width.
+    const top = n > 4 ? Math.ceil(n / 2) : Math.max(1, n), low = n > 4 ? n - top : 1;
+    sws.style.gridTemplateColumns = 'repeat(' + top * low + ',minmax(0,1fr))';
     c.swatches.forEach((s, i) => {
       const hex = s.hex.toUpperCase();
       const t = h('button', { class: 'tile', type: 'button', 'aria-expanded': String(sel === s), title: (s.name ? s.name + ' ' : '') + hex + ' (click to name, drag to reorder)', 'aria-label': (s.name ? s.name + ', ' : '') + hex + '. Left and right arrow keys move it.' },
-        h('span', { class: 'thex', text: hex }), s.name ? h('span', { class: 'tname', text: s.name }) : '');
+        s.name ? h('span', { class: 'tname', text: s.name }) : h('span', { class: 'thex', text: hex }));
+      t.style.gridColumn = 'span ' + (i < top ? low : top);
       t.style.background = s.hex; t.style.color = inkOn(s.hex);
       t.addEventListener('click', () => openSw(sel === s ? null : s));
       t.addEventListener('keydown', e => {
@@ -629,7 +632,7 @@ function buildImage(c){
   }
   // Drag a color to another place in the strip. A press that does not move is still a normal click.
   function sortSw(e, tile, from){
-    const tiles = [...sws.children], slots = tiles.map(t => ({ x: t.offsetLeft, y: t.offsetTop }));
+    const tiles = [...sws.children], slots = tiles.map(t => ({ x: t.offsetLeft + t.offsetWidth / 2, y: t.offsetTop })); // x is the middle, since rows can differ in width
     const sx = e.clientX, sy = e.clientY, id = e.pointerId, W = tile.offsetWidth, H = tile.offsetHeight; let on = false, to = from;
     const move = ev => {
       if (ev.pointerId !== id) return;
