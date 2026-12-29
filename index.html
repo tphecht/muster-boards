@@ -1062,8 +1062,38 @@ const CLOUD = 'https://tylerhecht.com/api/sync', MAX_CLOUD_IMG = 10 * 1024 * 102
 const SYNC_SOON = 8000, SYNC_MAX_WAIT = 45000, SYNC_POLL = 60000;
 let cloudBusy = false, cloudAgain = false, cloudT = null, cloudDue = 0, cloudMsg = '';
 const blobHash = new WeakMap(); // blob -> sha256
+function sha256Plain(data){
+  const K = [], H = [], frac = x => ((x - Math.floor(x)) * 4294967296) | 0;
+  for (let n = 2; K.length < 64; n++){
+    let prime = true; for (let q = 2; q * q <= n; q++) if (n % q === 0){ prime = false; break; }
+    if (!prime) continue;
+    if (H.length < 8) H.push(frac(Math.sqrt(n)));
+    K.push(frac(Math.cbrt(n)));
+  }
+  const len = data.length, msg = new Uint8Array(((len + 72) >> 6) << 6), w = new Int32Array(64);
+  msg.set(data); msg[len] = 128;
+  const dv = new DataView(msg.buffer); dv.setUint32(msg.length - 8, Math.floor(len / 536870912)); dv.setUint32(msg.length - 4, (len << 3) >>> 0);
+  for (let p = 0; p < msg.length; p += 64){
+    for (let i = 0; i < 16; i++) w[i] = dv.getInt32(p + i * 4);
+    for (let i = 16; i < 64; i++){
+      const x = w[i - 15], y = w[i - 2];
+      w[i] = w[i - 16] + w[i - 7] + ((x >>> 7 | x << 25) ^ (x >>> 18 | x << 14) ^ (x >>> 3)) + ((y >>> 17 | y << 15) ^ (y >>> 19 | y << 13) ^ (y >>> 10));
+    }
+    let [a, b, c, d, e, f, g, k] = H;
+    for (let i = 0; i < 64; i++){
+      const t1 = (k + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;
+      const t2 = (((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      k = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    [a, b, c, d, e, f, g, k].forEach((v, i) => { H[i] = (H[i] + v) | 0; });
+  }
+  const out = new DataView(new ArrayBuffer(32)); H.forEach((v, i) => out.setInt32(i * 4, v));
+  return out.buffer;
+}
 async function sha256Blob(b){
-  const d = await crypto.subtle.digest('SHA-256', await b.arrayBuffer());
+  const buf = await b.arrayBuffer();
+  // Browsers only offer crypto.subtle on https pages, so there is a plain version for http.
+  const d = window.crypto && crypto.subtle ? await crypto.subtle.digest('SHA-256', buf) : sha256Plain(new Uint8Array(buf));
   return Array.from(new Uint8Array(d), x => x.toString(16).padStart(2, '0')).join('');
 }
 async function cloudCall(path, opt){
